@@ -22,9 +22,9 @@ The speedo has three looks, which show the same values (speed, RPM, gear and odo
 | 1 | Classic | Smiths / Series Land Rover: speed dial and needle with a digital mph window, rev counter sub-dial with a red zone, R/N/D lamps, drum odometer |
 | 2 | LCARS | Segmented RPM band (orange, gold, red), large speed, R/N/D pills, ODO row, in the Antonio font |
 
-**Style frame:** CAN ID `0x7F3` (a placeholder), byte 0 is the style number. It is absolute, not a toggle, and values of 3 and above are ignored. It is the same frame the Ultimate Gauge screens use, so all the screens switch together. The style is saved in NVS (namespace `ui`, key `style`) when it changes, and restored at boot. A frame that arrives during the boot splash is applied once the startup sweep begins.
+**Style button:** a push button on the light ECU's IN3 input, read from its status frame `0x310` (byte 0, bit 2). Each press moves to the next style. The Ultimate Gauge screens read the same bit, so all the screens switch together. A second press within 250 ms is ignored, and a button held at power-up does nothing. The style is saved in NVS (namespace `ui`, key `style`) when it changes, and restored at boot. Presses during the boot splash are applied once the startup sweep begins.
 
-Set `DEBUG_STYLE_CYCLE` to 1 in `main/main.c` to cycle the styles every 5 s on the bench. Nothing is saved while that is on.
+Set `DEBUG_STYLE_CYCLE` to 1 in `main/main.c` to cycle the styles every 5 s on the bench, with no button. Nothing is saved while that is on.
 
 **Code:** `main.c` only calls the setters in `main/tach_ui/ui_style.h` (`ui_set_speed_mph`, `ui_set_rpm`, `ui_set_gear`, `ui_set_odo_tenths`). `ui_style.c` keeps the values and passes only the changed ones to the active style in `main/tach_ui/screens/style_*.c`. A style change deletes the old screen before building the new one. To add a style, add it to the enum in `ui_style.h`, write a `style_*.c` with `build`, `update` and `reset`, list it in `s_styles[]` in `ui_style.c`, and add the file to `main/CMakeLists.txt`.
 

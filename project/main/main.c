@@ -96,15 +96,16 @@ static volatile uint32_t g_can_speed_ms  = 0;     // time of last speed frame
 
 volatile float g_speed_mph = 0.0f;                // filtered, for display
 
-//-------------DISPLAY STYLE (CAN style frame, saved in NVS)-------------//
-// The style number arrives in UI_STYLE_CAN_ID (see ui_style.h). It is applied
-// in gauge_timer (LVGL context), once the boot screen has gone.
+//-------------DISPLAY STYLE (light ECU IN3 button, saved in NVS)-------------//
+// can_task counts presses of the style button (UI_STYLE_BTN_*, see
+// ui_style.h). gauge_timer (LVGL context) steps the style once per press,
+// after the boot screen has gone; presses during boot are applied then.
 // Set DEBUG_STYLE_CYCLE to 1 to cycle the styles every STYLE_CYCLE_MS on the
-// bench, with no CAN sender. The style is not saved while that is on.
+// bench, with no button. The style is not saved while that is on.
 #define DEBUG_STYLE_CYCLE 0
 #define STYLE_CYCLE_MS    5000
 
-static volatile uint8_t g_style_req = 0xFF;   // 0xFF = no frame yet
+static volatile uint8_t g_style_presses = 0; // counted by can_task
 static bool             g_ui_ready  = false;  // set when the startup sweep begins
 static nvs_handle_t     s_ui_nvs;
 static bool             s_ui_nvs_ok = false;
@@ -251,6 +252,20 @@ void can_task(void *arg) {
             update_backlight();
         }
 
+        // ── Style button (same frame, byte 0 bit 2 = IN3): count presses ─
+        if (msg.identifier == UI_STYLE_BTN_CAN_ID &&
+            msg.data_length_code > UI_STYLE_BTN_BYTE) {
+            static int8_t   btn_prev    = -1;   // -1 until the first frame
+            static uint32_t btn_last_ms = 0;
+            int8_t   on  = (msg.data[UI_STYLE_BTN_BYTE] & UI_STYLE_BTN_MASK) ? 1 : 0;
+            uint32_t now = ms_now();
+            if (btn_prev == 0 && on && now - btn_last_ms >= UI_STYLE_BTN_LOCKOUT_MS) {
+                g_style_presses++;
+                btn_last_ms = now;
+            }
+            btn_prev = on;
+        }
+
         // ── Charging (FOCCCI PortState 3 = AC, 4 = DC) ───────────────────
         if (msg.identifier == FOCCCI_PORT_ID &&
             msg.data_length_code > FOCCCI_PORTSTATE_BYTE) {
@@ -259,35 +274,34 @@ void can_task(void *arg) {
             g_charging_ms = ms_now();
             update_backlight();
         }
-
-        // ── Display style (byte 0 = style number, applied in gauge_timer) ─
-        if (msg.identifier == UI_STYLE_CAN_ID &&
-            msg.data_length_code > UI_STYLE_CAN_BYTE) {
-            g_style_req = msg.data[UI_STYLE_CAN_BYTE];
-        }
     }
 }
 
 //--------------------------------------------------------------------------//
 
-// Apply a style request from CAN (or the bench cycle). Runs in gauge_timer,
-// so it holds the LVGL lock. Waits until the boot screen has gone.
+// Step the style once per button press (or bench cycle). Runs in gauge_timer,
+// so it holds the LVGL lock. Waits until the boot screen has gone; presses
+// made before then are kept and applied at that point.
 static void apply_style_request(void) {
     if (!g_ui_ready) return;
+    static uint8_t seen = 0;
+    uint8_t presses = g_style_presses;
+    uint8_t steps   = (uint8_t)(presses - seen);   // wraps correctly
+    seen = presses;
 #if DEBUG_STYLE_CYCLE
     static uint32_t last_cycle = 0;
     uint32_t now = ms_now();
     if (now - last_cycle >= STYLE_CYCLE_MS) {
-        last_cycle  = now;
-        g_style_req = (ui_get_style() + 1) % UI_STYLE_COUNT;
+        last_cycle = now;
+        steps++;
     }
 #endif
-    uint8_t req = g_style_req;
-    if (req >= UI_STYLE_COUNT || req == ui_get_style()) return;
-    ui_set_style(req);
+    if (steps == 0) return;
+    uint8_t next = (uint8_t)((ui_get_style() + steps) % UI_STYLE_COUNT);
+    ui_set_style(next);
 #if !DEBUG_STYLE_CYCLE
     if (s_ui_nvs_ok) {   // only on a change, so flash wear stays low
-        nvs_set_u8(s_ui_nvs, "style", req);
+        nvs_set_u8(s_ui_nvs, "style", next);
         nvs_commit(s_ui_nvs);
     }
 #endif

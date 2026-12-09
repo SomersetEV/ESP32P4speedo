@@ -20,14 +20,18 @@
 extern "C" {
 #endif
 
-// ── Styles and the CAN style frame (keep in step with gauge_style.h) ─────
+// ── Styles and the style button (keep in step with gauge_style.h) ────────
 enum { UI_STYLE_MODERN = 0, UI_STYLE_CLASSIC = 1, UI_STYLE_LCARS = 2, UI_STYLE_COUNT };
 
-// Byte UI_STYLE_CAN_BYTE holds the style number: absolute, not a toggle, so
-// every screen lands on the same style. Values >= UI_STYLE_COUNT are ignored.
-// No timeout. The ID is a placeholder until a sending node is chosen.
-#define UI_STYLE_CAN_ID    0x7F3
-#define UI_STYLE_CAN_BYTE  0
+// A push button on the light ECU's IN3 input, reported in its status frame
+// (0x310, every 50 ms by default): byte 0 is the digital input mask, IN3 =
+// bit 2. Each press (0 -> 1) moves every screen to the next style. A press
+// within UI_STYLE_BTN_LOCKOUT_MS of the last one is ignored (the light ECU
+// does not debounce), and a button held at power-up is not a press.
+#define UI_STYLE_BTN_CAN_ID      0x310
+#define UI_STYLE_BTN_BYTE        0
+#define UI_STYLE_BTN_MASK        0x04
+#define UI_STYLE_BTN_LOCKOUT_MS  250
 
 // ── Ranges ───────────────────────────────────────────────────────────────
 #define UI_RPM_MAX     12000
