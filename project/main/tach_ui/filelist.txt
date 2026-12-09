@@ -1,4 +1,10 @@
-screens/ui_Screen1.c
+ui_style.c
+screens/style_modern.c
+screens/style_classic.c
+screens/style_lcars.c
+fonts/ui_font_antonio_36.c
+fonts/ui_font_antonio_60.c
+fonts/ui_font_antonio_200.c
 ui.c
 components/ui_comp_hook.c
 ui_helpers.c

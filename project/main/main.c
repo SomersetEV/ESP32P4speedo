@@ -24,8 +24,15 @@
 // CAN bus (MCP2551 transceiver)
 // NOTE: MCP2551 RXD output is 5V — use 10kΩ+20kΩ voltage divider before ESP32 RX pin.
 //       MCP2551 TXD input accepts 3.3V logic directly from ESP32.
-#define CAN_TX_GPIO  GPIO_NUM_0  // ESP32 TX → MCP2551 TXD
-#define CAN_RX_GPIO  GPIO_NUM_0  // MCP2551 RXD → (voltage divider) → ESP32 RX
+// Set both to the GPIO numbers the transceiver is wired to. The build stops
+// until they are set: the old placeholder (GPIO0 for both) received nothing.
+#define CAN_TX_PIN   -1          // ESP32 TX → MCP2551 TXD
+#define CAN_RX_PIN   -1          // MCP2551 RXD → (voltage divider) → ESP32 RX
+#if (CAN_TX_PIN < 0) || (CAN_RX_PIN < 0) || (CAN_TX_PIN == CAN_RX_PIN)
+#error "Set CAN_TX_PIN / CAN_RX_PIN in main.c to the GPIOs wired to the MCP2551"
+#endif
+#define CAN_TX_GPIO  ((gpio_num_t)CAN_TX_PIN)
+#define CAN_RX_GPIO  ((gpio_num_t)CAN_RX_PIN)
 #define CAN_RX_QUEUE_LEN 32
 
 // ZombieVerter mapped CAN messages
@@ -38,12 +45,31 @@
 #define ZOMBIE_SPEED_BYTE    0
 #define ZOMBIE_SPEED_GAIN    1.0f   // raw * gain = speed in km/h (or mph, see below)
 #define ZOMBIE_SPEED_IN_KMH  1      // 1 = value is km/h, 0 = value is already mph
+// Motor RPM: Zombie "speed" (rpm), TX map: pos 0, 16 bits, gain 1. Signed, so
+// reverse reads negative; the arc shows the magnitude.
+#define ZOMBIE_RPM_CAN_ID    0x7F2
+#define ZOMBIE_RPM_BYTE      0
+
+// Light ECU status frame (statid, default 0x310): byte 0 bit 0 = side lights (IN1)
+#define LIGHTECU_STATUS_ID   0x310
+#define LIGHTECU_SIDELIGHT_BIT 0x01
+#define SIDELIGHT_TIMEOUT_MS 1000   // no status frame → normal brightness
+
+// FOCCCI charge port frame (ZombieVerter-written map): byte 3 = PortState
+// 3 = ChargingAC, 4 = ChargingDC. The screen goes dark while charging.
+#define FOCCCI_PORT_ID       0x357
+#define FOCCCI_PORTSTATE_BYTE 3
+#define CHARGE_TIMEOUT_MS    2000
+
+#define GEAR_TIMEOUT_MS      1000   // no dir frame → N
 
 //--------------------------//
 
 // Gear pill index from Zombie dir: 0=R 1=N 2=D  (default N until first CAN frame)
 static volatile int      g_can_gear_idx = 1;
-// RPM from CAN ID 0x1DA bytes 4-5 (Leaf inverter: big-endian int16, raw / 2 = RPM)
+static volatile uint32_t g_can_gear_ms  = 0;     // time of last dir frame
+static volatile bool     g_gear_seen    = false;
+// Motor RPM from the Zombie CAN map (ZOMBIE_RPM_CAN_ID)
 static volatile uint32_t g_can_rpm      = 0;
 static volatile uint32_t g_can_rpm_ms   = 0;     // time of last RPM frame
 #define RPM_TIMEOUT_MS  500    // no RPM frame for this long → RPM = 0
@@ -51,9 +77,13 @@ static volatile uint32_t g_can_rpm_ms   = 0;     // time of last RPM frame
 // Backlight levels
 #define BL_NORMAL  100
 #define BL_DIM      50
+#define BL_OFF       0
 
-// Sidelights (from CAN 0x801)
-static volatile bool g_sidelights_on = false;
+// Sidelights (light ECU status frame) and charging (FOCCCI PortState)
+static volatile bool     g_sidelights_on = false;
+static volatile uint32_t g_sidelights_ms = 0;
+static volatile bool     g_charging      = false;
+static volatile uint32_t g_charging_ms   = 0;
 
 //-------------ROAD SPEED (ZombieVerter road speed over CAN)-------------//
 #define SPEED_MAX_MPH        150.0f   // display clamp; above this is not road speed
@@ -66,29 +96,28 @@ static volatile uint32_t g_can_speed_ms  = 0;     // time of last speed frame
 
 volatile float g_speed_mph = 0.0f;                // filtered, for display
 
+//-------------DISPLAY STYLE (CAN style frame, saved in NVS)-------------//
+// The style number arrives in UI_STYLE_CAN_ID (see ui_style.h). It is applied
+// in gauge_timer (LVGL context), once the boot screen has gone.
+// Set DEBUG_STYLE_CYCLE to 1 to cycle the styles every STYLE_CYCLE_MS on the
+// bench, with no CAN sender. The style is not saved while that is on.
+#define DEBUG_STYLE_CYCLE 0
+#define STYLE_CYCLE_MS    5000
+
+static volatile uint8_t g_style_req = 0xFF;   // 0xFF = no frame yet
+static bool             g_ui_ready  = false;  // set when the startup sweep begins
+static nvs_handle_t     s_ui_nvs;
+static bool             s_ui_nvs_ok = false;
+
+// Call after odometer_init(), which initialises NVS.
+static uint8_t style_load(void) {
+    uint8_t s = UI_STYLE_MODERN;
+    s_ui_nvs_ok = (nvs_open("ui", NVS_READWRITE, &s_ui_nvs) == ESP_OK);
+    if (s_ui_nvs_ok) nvs_get_u8(s_ui_nvs, "style", &s);
+    return s < UI_STYLE_COUNT ? s : UI_STYLE_MODERN;
+}
+
 //------------------------------//
-
-static lv_color_t green_color;
-static lv_color_t orange_color;
-
-static void init_label_styles(void){
-
-    green_color = lv_color_hex(0x28FF00);
-    orange_color = lv_palette_main(LV_PALETTE_ORANGE);
-}
-
-static void update_label_if_needed(lv_obj_t *label, char *new_value, lv_color_t new_color) {
-    // Only update text if changed
-    const char *old_text = lv_label_get_text(label);
-    if (strcmp(old_text, new_value) != 0) {
-        lv_label_set_text(label, new_value);
-    }
-    // Only update color if changed
-    lv_color_t old_color = lv_obj_get_style_text_color(label, LV_PART_MAIN);
-    if (old_color.full != new_color.full) {
-        lv_obj_set_style_text_color(label, new_color, LV_PART_MAIN);
-    }
-}
 
 //-----------Road speed / odometer task-------------------------------------//
 // Speed comes from ZombieVerter over CAN (see can_task). This task applies the
@@ -130,21 +159,26 @@ void speed_task(void *arg) {
 
 //--------------------------------------------------------------------------//
 
-//-----------CAN bus (RPM: ID 0x1DA | gear + speed: ZombieVerter)---------//
-// RPM:   ID 0x1DA (Nissan Leaf inverter), bytes [4..5] big-endian int16.
-//        Raw value divided by 2 = RPM.  Negative = reverse rotation (clamped to 0).
+//-----------CAN bus (RPM, gear, speed: ZombieVerter CAN map)--------------//
+// RPM:   ZOMBIE_RPM_CAN_ID, int16 little-endian rpm (magnitude shown)
 // Gear:  ZOMBIE_DIR_CAN_ID, signed byte — -1=R  0=N  1=D
 //        Pill index: 0=R 1=N 2=D
-// Speed: ZOMBIE_SPEED_CAN_ID, uint16 little-endian × ZOMBIE_SPEED_GAIN
+// Speed: ZOMBIE_SPEED_CAN_ID, int16 little-endian × ZOMBIE_SPEED_GAIN
+//        (signed, so reverse doesn't wrap to ~65000; magnitude shown)
+// Sidelights: light ECU status, byte 0 bit 0.  Charging: FOCCCI PortState.
 
-static void process_sidelights(uint8_t *data) {
-    g_sidelights_on = (data[0] & 0x02) != 0;  // byte 0, bit 1
+static uint32_t ms_now(void) {
+    return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
 // Only touches the LEDC (and the BSP's log line) when the level actually changes.
+// Called every can_task pass, so the timeouts below take effect on their own.
 static void update_backlight(void) {
     static int last_level = -1;
-    int level = g_sidelights_on ? BL_DIM : BL_NORMAL;
+    uint32_t t = ms_now();
+    bool side = g_sidelights_on && (t - g_sidelights_ms) <= SIDELIGHT_TIMEOUT_MS;
+    bool chg  = g_charging      && (t - g_charging_ms)   <= CHARGE_TIMEOUT_MS;
+    int level = chg ? BL_OFF : (side ? BL_DIM : BL_NORMAL);
     if (level != last_level) {
         bsp_display_brightness_set(level);
         last_level = level;
@@ -167,15 +201,23 @@ void can_task(void *arg) {
     twai_message_t msg;
 
     while (true) {
-        if (twai_receive(&msg, pdMS_TO_TICKS(100)) != ESP_OK)
+        bool got = twai_receive(&msg, pdMS_TO_TICKS(100)) == ESP_OK;
+        update_backlight();     // also runs on timeouts
+        if (!got)
             continue;
 
-        // ── RPM (ID 0x1DA Leaf inverter, bytes 4-5, big-endian int16 / 2) ─
-        if (msg.identifier == 0x1DA && msg.data_length_code >= 6) {
-            int16_t raw_rpm = (int16_t)((msg.data[4] << 8) | msg.data[5]);
-            int32_t rpm_val = raw_rpm / 2;
-            g_can_rpm    = (rpm_val > 0) ? (uint32_t)rpm_val : 0;
-            g_can_rpm_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        // Only standard data frames carry anything we decode.
+        if (msg.extd || msg.rtr)
+            continue;
+
+        // ── Motor RPM (Zombie "speed", int16 little-endian) ──────────────
+        if (msg.identifier == ZOMBIE_RPM_CAN_ID &&
+            msg.data_length_code >= ZOMBIE_RPM_BYTE + 2) {
+            int16_t raw_rpm = (int16_t)(msg.data[ZOMBIE_RPM_BYTE] |
+                                        (msg.data[ZOMBIE_RPM_BYTE + 1] << 8));
+            int32_t rpm_val = raw_rpm < 0 ? -(int32_t)raw_rpm : raw_rpm;
+            g_can_rpm    = (uint32_t)rpm_val;
+            g_can_rpm_ms = ms_now();
         }
 
         // ── Gear position (Zombie dir: -1=R 0=N 1=D 2=P) ─────────────────
@@ -184,51 +226,71 @@ void can_task(void *arg) {
             msg.data_length_code > ZOMBIE_DIR_BYTE) {
             int8_t dir = (int8_t)msg.data[ZOMBIE_DIR_BYTE];
             g_can_gear_idx = (dir == -1) ? 0 : (dir == 1) ? 2 : 1;
+            g_can_gear_ms  = ms_now();
+            g_gear_seen    = true;
         }
 
-        // ── Road speed (Zombie, uint16 little-endian) ────────────────────
+        // ── Road speed (Zombie, int16 little-endian) ─────────────────────
         if (msg.identifier == ZOMBIE_SPEED_CAN_ID &&
             msg.data_length_code >= ZOMBIE_SPEED_BYTE + 2) {
-            uint16_t raw = (uint16_t)(msg.data[ZOMBIE_SPEED_BYTE] |
-                                      (msg.data[ZOMBIE_SPEED_BYTE + 1] << 8));
-            float spd = raw * ZOMBIE_SPEED_GAIN;
+            int16_t raw = (int16_t)(msg.data[ZOMBIE_SPEED_BYTE] |
+                                    (msg.data[ZOMBIE_SPEED_BYTE + 1] << 8));
+            float spd = fabsf(raw * ZOMBIE_SPEED_GAIN);
 #if ZOMBIE_SPEED_IN_KMH
             spd *= 0.621371f;
 #endif
             if (spd > SPEED_MAX_MPH) spd = SPEED_MAX_MPH;
             g_can_speed_mph = spd;
-            g_can_speed_ms  = (uint32_t)(esp_timer_get_time() / 1000);
+            g_can_speed_ms  = ms_now();
         }
 
-        // ── Sidelights (ID 0x801, byte 0 bit 1) ──────────────────────────
-        if (msg.identifier == 0x801 && msg.data_length_code >= 1) {
-            process_sidelights(msg.data);
+        // ── Sidelights (light ECU status, byte 0 bit 0) ──────────────────
+        if (msg.identifier == LIGHTECU_STATUS_ID && msg.data_length_code >= 1) {
+            g_sidelights_on = (msg.data[0] & LIGHTECU_SIDELIGHT_BIT) != 0;
+            g_sidelights_ms = ms_now();
             update_backlight();
+        }
+
+        // ── Charging (FOCCCI PortState 3 = AC, 4 = DC) ───────────────────
+        if (msg.identifier == FOCCCI_PORT_ID &&
+            msg.data_length_code > FOCCCI_PORTSTATE_BYTE) {
+            uint8_t ps = msg.data[FOCCCI_PORTSTATE_BYTE];
+            g_charging    = (ps == 3 || ps == 4);
+            g_charging_ms = ms_now();
+            update_backlight();
+        }
+
+        // ── Display style (byte 0 = style number, applied in gauge_timer) ─
+        if (msg.identifier == UI_STYLE_CAN_ID &&
+            msg.data_length_code > UI_STYLE_CAN_BYTE) {
+            g_style_req = msg.data[UI_STYLE_CAN_BYTE];
         }
     }
 }
 
 //--------------------------------------------------------------------------//
 
-// Drive the RPM arc (0–12000). Colour: green < 6000, amber < 9000, red ≥ 9000.
-static void rpm_set_arc(float rpm) {
-    if (rpm < 0.0f)      rpm = 0.0f;
-    if (rpm > 12000.0f)  rpm = 12000.0f;
-
-    // Arc range is in whole degrees, so sub-degree RPM jitter doesn't trigger a redraw.
-    lv_arc_set_value(ui_speed_arc, (int)(rpm * ARC_SWEEP_DEG / 12000.0f));
-
-    lv_color_t c;
-    if      (rpm < 6000.0f)  c = lv_color_hex(0x00cc44);  // green
-    else if (rpm < 9000.0f)  c = lv_color_hex(0xffaa00);  // amber
-    else                     c = lv_color_hex(0xcc2222);  // red
-
-    static lv_color_t last_c = {.full = 0};
-    if (c.full != last_c.full) {
-        lv_obj_set_style_arc_color(ui_speed_arc, c,
-                                   LV_PART_INDICATOR | LV_STATE_DEFAULT);
-        last_c = c;
+// Apply a style request from CAN (or the bench cycle). Runs in gauge_timer,
+// so it holds the LVGL lock. Waits until the boot screen has gone.
+static void apply_style_request(void) {
+    if (!g_ui_ready) return;
+#if DEBUG_STYLE_CYCLE
+    static uint32_t last_cycle = 0;
+    uint32_t now = ms_now();
+    if (now - last_cycle >= STYLE_CYCLE_MS) {
+        last_cycle  = now;
+        g_style_req = (ui_get_style() + 1) % UI_STYLE_COUNT;
     }
+#endif
+    uint8_t req = g_style_req;
+    if (req >= UI_STYLE_COUNT || req == ui_get_style()) return;
+    ui_set_style(req);
+#if !DEBUG_STYLE_CYCLE
+    if (s_ui_nvs_ok) {   // only on a change, so flash wear stays low
+        nvs_set_u8(s_ui_nvs, "style", req);
+        nvs_commit(s_ui_nvs);
+    }
+#endif
 }
 
 
@@ -241,21 +303,22 @@ static void rpm_set_arc(float rpm) {
 static bool g_startup_active = false;
 static int  g_startup_tick   = 0;
 
-// Last values drawn by the live path; reset to -1 to force a redraw.
-static int live_last_int   = -1;
-static int last_active_idx = -1;
-
 void startup_sweep_begin(void)
 {
     g_startup_active = true;
     g_startup_tick   = 0;
+    g_ui_ready       = true;   // boot screen gone: style changes may apply now
 }
 
 // Gear sequence: R→N→D→N  (4 stages, one per quarter of sweep time)
 static const int sweep_gear_seq[] = {0, 1, 2, 1};
 #define SWEEP_GEAR_STAGES (int)(sizeof(sweep_gear_seq) / sizeof(sweep_gear_seq[0]))
 
+// The ui_set_* setters skip unchanged values, so this calls them every tick
+// and only real changes reach the screen, whatever the style.
 void gauge_timer(lv_timer_t * t) {
+
+    apply_style_request();
 
     // ── Startup sweep ─────────────────────────────────────────────────────
     if (g_startup_active) {
@@ -263,89 +326,41 @@ void gauge_timer(lv_timer_t * t) {
         float frac     = (float)g_startup_tick / (float)STARTUP_TICKS; // 0→1
         float progress = (frac <= 0.5f) ? (frac * 2.0f) : (2.0f - frac * 2.0f); // 0→1→0
 
-        // Arc
-        rpm_set_arc(progress * 12000.0f);
+        ui_set_rpm((int32_t)(progress * (float)UI_RPM_MAX));
+        ui_set_speed_mph((int32_t)(progress * 60.0f));
 
-        // Speed
-        static int last_sweep_mph = -1;
-        int sweep_mph = (int)(progress * 60.0f);
-        if (sweep_mph != last_sweep_mph) {
-            char buf[8];
-            snprintf(buf, sizeof(buf), "%d", sweep_mph);
-            lv_label_set_text(ui_label_mph_value, buf);
-            last_sweep_mph = sweep_mph;
-        }
-
-        // Gear
-        static int last_sweep_gear = -1;
         int stage = (int)(frac * SWEEP_GEAR_STAGES);
         if (stage > SWEEP_GEAR_STAGES - 1) stage = SWEEP_GEAR_STAGES - 1;
-        int sweep_gear = sweep_gear_seq[stage];
-        if (sweep_gear != last_sweep_gear) {
-            for (int i = 0; i < UI_GEAR_COUNT; i++) {
-                lv_color_t gc = (i == sweep_gear)
-                    ? ((i == 1) ? orange_color : green_color)
-                    : lv_color_hex(0x1e2e1e);
-                lv_obj_set_style_text_color(ui_gear_labels[i], gc, LV_PART_MAIN);
-            }
-            last_sweep_gear = sweep_gear;
-        }
+        ui_set_gear(sweep_gear_seq[stage]);
 
         if (g_startup_tick >= STARTUP_TICKS) {
-            g_startup_active = false;
-            // Reset display; live data takes over next tick
-            rpm_set_arc(0);
-            lv_label_set_text(ui_label_mph_value, "0");
-            // The sweep overwrote the speed and gear labels, so force the
-            // live path to redraw them even if the values haven't changed.
-            live_last_int   = -1;
-            last_active_idx = -1;
+            g_startup_active = false;   // live data takes over next tick
+            ui_set_rpm(0);
+            ui_set_speed_mph(0);
         }
         return;
     }
 
     // ── Live data ─────────────────────────────────────────────────────────
-    float effective_mph = g_speed_mph;
     // Round, don't truncate: the speed EMA settles a hair below its target
     // (e.g. 59.999996 for 60), which (int) would show as 59.
-    int live_int = (int)lroundf(effective_mph);
-    if (live_int != live_last_int) {
-        static char live_buf[8];
-        snprintf(live_buf, sizeof(live_buf), "%d", live_int);
-        lv_label_set_text(ui_label_mph_value, live_buf);
-        live_last_int = live_int;
-    }
+    ui_set_speed_mph((int32_t)lroundf(g_speed_mph));
 
-    // ── RPM arc ───────────────────────────────────────────────────────────
     uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     uint32_t rpm = g_can_rpm;
     if (now_ms - g_can_rpm_ms > RPM_TIMEOUT_MS) {
         rpm = 0;
     }
-    rpm_set_arc((float)rpm);
+    ui_set_rpm((int32_t)rpm);
 
-    // ── Odometer (only reformat when the displayed tenth changes) ─────────
-    static long last_odo_tenths = -1;
-    double miles = odometer_get_miles();
-    long odo_tenths = lround(miles * 10.0);
-    if (odo_tenths != last_odo_tenths) {
-        char odo_buf[16];
-        snprintf(odo_buf, sizeof(odo_buf), "%06.1f", miles);
-        update_label_if_needed(ui_label_odometer_value, odo_buf, lv_color_hex(0xaabbaa));
-        last_odo_tenths = odo_tenths;
-    }
+    ui_set_odo_tenths((int32_t)lround(odometer_get_miles() * 10.0));
 
-    // ── Gear indicator ────────────────────────────────────────────────────
+    // Gear: N when the dir frame goes quiet
     int active_idx = g_can_gear_idx;
-    if (active_idx != last_active_idx) {
-        for (int i = 0; i < UI_GEAR_COUNT; i++) {
-            lv_color_t gc = (i == active_idx)
-                ? ((i == 1) ? orange_color : green_color)
-                : lv_color_hex(0x1e2e1e);
-            lv_obj_set_style_text_color(ui_gear_labels[i], gc, LV_PART_MAIN);
-        }
-        last_active_idx = active_idx;
+    if (!g_gear_seen || (now_ms - g_can_gear_ms) > GEAR_TIMEOUT_MS) {
+        active_idx = UI_GEAR_N;
     }
+    ui_set_gear(active_idx);
 }
 
 //------------------------------------------------------------------------//
@@ -406,14 +421,14 @@ static lv_display_t *display_start_no_touch(void) {
 void app_main(void) {
     lv_display_t *disp = display_start_no_touch();
 
-    init_label_styles();
     can_init();
-    odometer_init();
+    odometer_init();                    // also initialises NVS
+    uint8_t style = style_load();
 
     // The LVGL task is already running, so every LVGL call from here must hold the lock.
     bsp_display_lock(0);
     bsp_display_rotate(disp, LV_DISPLAY_ROTATION_270);
-    ui_init();
+    ui_init(style);
     lv_timer_create(gauge_timer, 10, NULL);
     bsp_display_unlock();
 

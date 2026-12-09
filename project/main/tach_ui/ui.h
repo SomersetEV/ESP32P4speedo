@@ -16,7 +16,7 @@ extern "C" {
 #include "ui_events.h"
 
 ///////////////////// SCREENS ////////////////////
-#include "screens/ui_Screen1.h"
+#include "ui_style.h"
 
 ///////////////////// VARIABLES ////////////////////
 extern lv_anim_t * test_Animation( lv_obj_t *TargetObject, int delay);
@@ -36,8 +36,7 @@ LV_FONT_DECLARE( ui_font_Montserrat_120);
 LV_FONT_DECLARE( ui_font_Montserrat_48);
 
 // UI INIT
-void ui_init(void);
-void ui_destroy(void);
+void ui_init(uint8_t style);   // style: UI_STYLE_* (see ui_style.h)
 
 // Called by ui.c after the boot timer fires — triggers the startup gauge sweep
 void startup_sweep_begin(void);

@@ -34,7 +34,7 @@ lv_obj_t *ui____initial_actions0;
 
 static void boot_fade_timer_cb(lv_timer_t *t)
 {
-    boot_finish(ui_Screen1);
+    boot_finish(ui_style_screen());   // whichever style is current
 }
 
 static void sweep_start_timer_cb(lv_timer_t *t)
@@ -44,7 +44,7 @@ static void sweep_start_timer_cb(lv_timer_t *t)
 
 ///////////////////// SCREENS ////////////////////
 
-void ui_init( void )
+void ui_init( uint8_t style )
 {
     lv_disp_t *dispp = lv_disp_get_default();
     lv_theme_t *theme = lv_theme_default_init(dispp,
@@ -53,8 +53,9 @@ void ui_init( void )
         true, LV_FONT_DEFAULT);
     lv_disp_set_theme(dispp, theme);
 
-    // Build main screen (not loaded yet — boot screen loads first)
-    ui_Screen1_screen_init();
+    // Build the main screen in the saved style (not loaded yet — boot screen
+    // loads first). Style changes wait until the sweep starts; see main.c.
+    ui_style_init(style);
     ui____initial_actions0 = lv_obj_create(NULL);
 
     // Show boot splash, then transition to main after BOOT_HOLD_MS
@@ -66,9 +67,4 @@ void ui_init( void )
     lv_timer_set_repeat_count(fade_timer, 1);
     lv_timer_t *sweep_timer = lv_timer_create(sweep_start_timer_cb, BOOT_HOLD_MS, NULL);
     lv_timer_set_repeat_count(sweep_timer, 1);
-}
-
-void ui_destroy( void )
-{
-    ui_Screen1_screen_destroy();
 }

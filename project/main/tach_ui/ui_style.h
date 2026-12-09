@@ -1,0 +1,126 @@
+// LT230 Speedometer — switchable display styles (800 x 800 round, LVGL 8.4)
+//
+// Styles, in cycle order. They match the Ultimate Gauge screens
+// (SomersetEV/Ultimate_Gauge_Screens, shared/GaugeStyle/src/gauge_style.h):
+//   0 Modern   the original look
+//   1 Classic  black face, cream numerals, chrome bezel, needles
+//   2 LCARS    black, coloured pills and a segmented RPM band, Antonio font
+//
+// Every style shows speed, RPM, gear and odometer. The look is secondary.
+// main.c only calls the ui_set_* setters; each one skips work when the value
+// hasn't changed, so calling them every gauge_timer tick is cheap.
+
+#pragma once
+
+#include "lvgl.h"
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ── Styles and the CAN style frame (keep in step with gauge_style.h) ─────
+enum { UI_STYLE_MODERN = 0, UI_STYLE_CLASSIC = 1, UI_STYLE_LCARS = 2, UI_STYLE_COUNT };
+
+// Byte UI_STYLE_CAN_BYTE holds the style number: absolute, not a toggle, so
+// every screen lands on the same style. Values >= UI_STYLE_COUNT are ignored.
+// No timeout. The ID is a placeholder until a sending node is chosen.
+#define UI_STYLE_CAN_ID    0x7F3
+#define UI_STYLE_CAN_BYTE  0
+
+// ── Ranges ───────────────────────────────────────────────────────────────
+#define UI_RPM_MAX     12000
+#define UI_GEAR_R      0
+#define UI_GEAR_N      1
+#define UI_GEAR_D      2
+#define UI_GEAR_COUNT  3
+
+// ── Lifecycle ────────────────────────────────────────────────────────────
+// Builds the style's screen without loading it (the boot screen is showing).
+void      ui_style_init(uint8_t style);
+lv_obj_t *ui_style_screen(void);          // current style's screen
+void      ui_set_style(uint8_t style);    // rebuild and load; ignores bad numbers
+uint8_t   ui_get_style(void);
+
+// ── Values ───────────────────────────────────────────────────────────────
+void ui_set_speed_mph(int32_t mph);
+void ui_set_rpm(int32_t rpm);             // 0 .. UI_RPM_MAX
+void ui_set_gear(int32_t idx);            // UI_GEAR_R / _N / _D
+void ui_set_odo_tenths(int32_t tenths);   // odometer in 0.1 mile
+
+// ── Private to the styles ────────────────────────────────────────────────
+typedef struct {
+    int32_t mph, rpm, gear, odo_tenths;
+} ui_model_t;
+
+#define UI_DIRTY_SPEED (1u << 0)
+#define UI_DIRTY_RPM   (1u << 1)
+#define UI_DIRTY_GEAR  (1u << 2)
+#define UI_DIRTY_ODO   (1u << 3)
+#define UI_DIRTY_ALL   0xFFFFFFFFu
+
+typedef struct {
+    void (*build)(lv_obj_t *scr);
+    void (*update)(const ui_model_t *m, uint32_t dirty);
+    void (*reset)(void);
+} ui_style_ops_t;
+
+extern const ui_style_ops_t ui_style_modern;
+extern const ui_style_ops_t ui_style_classic;
+extern const ui_style_ops_t ui_style_lcars;
+
+// Palettes (same values as gauge_style.h)
+#define CL_FACE     0x11110f
+#define CL_CREAM    0xefe6cf
+#define CL_ORANGE   0xe8742a
+#define CL_RED      0xc23b2a
+#define CL_CHROME   0x8d8d88
+#define CL_RIM      0x3a3a36
+#define CL_CAP      0x2a2a27
+#define CL_LAMP_OFF 0x262622
+#define CL_LAMP_GRN 0x5fbf4a
+#define CL_LAMP_AMB 0xf0a020
+
+#define LC_ORANGE   0xff9c00
+#define LC_PEACH    0xffcc99
+#define LC_LILAC    0xcc99cc
+#define LC_BLUE     0x9999ff
+#define LC_RED      0xcc4444
+#define LC_GOLD     0xffcc66
+#define LC_OFF      0x2b2118
+#define LC_DIM      0x262633
+#define LC_DIMTXT   0x55557a
+
+// Antonio Bold (SIL OFL, fonts/OFL-Antonio.txt). 200 px: digits and " -".
+LV_FONT_DECLARE(ui_font_antonio_36);
+LV_FONT_DECLARE(ui_font_antonio_60);
+LV_FONT_DECLARE(ui_font_antonio_200);
+
+// Drawing helpers shared by the styles (ui_style.c)
+lv_obj_t *us_box(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h,
+                 uint32_t color, lv_coord_t radius);
+lv_obj_t *us_label(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_text_align_t align,
+                   const lv_font_t *font, uint32_t color, const char *text);
+lv_obj_t *us_arc_band(lv_obj_t *parent, lv_coord_t cx, lv_coord_t cy, lv_coord_t r, lv_coord_t width,
+                      int32_t a0, int32_t a1, uint32_t color);
+int32_t   us_map(int32_t value, int32_t min, int32_t max, int32_t span);
+void      us_polar(int32_t cx, int32_t cy, int32_t r, int32_t deg, int32_t *x, int32_t *y);
+void      us_format_odo(char *buf, size_t len, int32_t tenths);   // "0000.0", as before
+
+// Needle: cream shaft with an orange tip and a pivot cap. Redraws only the
+// needle's own area, and only when the angle changes by a whole degree.
+typedef struct {
+    lv_obj_t *shaft, *tip, *cap;
+    lv_point_t shaft_pts[2], tip_pts[2];
+    int32_t cx, cy, len, tail, a0, sweep, min, max, last_deg;
+} us_needle_t;
+
+void us_needle_create(us_needle_t *n, lv_obj_t *parent, int32_t cx, int32_t cy, int32_t len,
+                      int32_t width, int32_t cap_r, int32_t a0, int32_t sweep,
+                      int32_t min, int32_t max);
+void us_needle_set(us_needle_t *n, int32_t value);
+
+#ifdef __cplusplus
+}
+#endif
