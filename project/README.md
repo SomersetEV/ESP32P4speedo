@@ -8,7 +8,7 @@ https://youtu.be/t7H6pevep40
 3. Open this repo folder in VS code
 4. Plug in Esp32-P4/screen via usb c
 5. Set target device to esp32p4(see "Description of Bottom Toolbar of VSCode User Interface" in the waveshare link above)
-6. Build 
+6. Build with ESP-IDF 5.4.2 (the board package doesn't build on 6.0) 
 
 7. Flash
 
@@ -22,11 +22,29 @@ The speedo has three looks, which show the same values (speed, RPM, gear and odo
 | 1 | Classic | Smiths / Series Land Rover: speed dial and needle with a digital mph window, rev counter sub-dial with a red zone, R/N/D lamps, drum odometer |
 | 2 | LCARS | Segmented RPM band (orange, gold, red), large speed, R/N/D pills, ODO row, in the Antonio font |
 
-**Style button:** a push button on the light ECU's IN3 input, read from its status frame `0x310` (byte 0, bit 2). Each press moves to the next style. The Ultimate Gauge screens read the same bit, so all the screens switch together. A second press within 250 ms is ignored, and a button held at power-up does nothing. The style is saved in NVS (namespace `ui`, key `style`) when it changes, and restored at boot. Presses during the boot splash are applied once the startup sweep begins.
+The speedo is in charge of the style on all four screens. It takes it from a phone or from the style button, saves it in NVS when it changes (namespace `ui`, key `style`), and restores it at boot. Choices made during the boot splash are applied once the startup sweep begins.
+
+**To the gauges (CAN):** the style number goes out in byte 0 of frame `0x7F3`, on each change and once a second. The speedo therefore runs TWAI in normal mode, not listen-only, and `can_task` recovers from bus-off.
+
+**Style button:** a push button on the light ECU's IN3 input, read from its status frame `0x310` (byte 0, bit 2). Each press moves to the next style. A second press within 250 ms is ignored, and a button held at power-up does nothing.
+
+**From a phone (BLE):** the speedo advertises as `Defender interface`. The phone app is in the `SomersetEV-Gauge-Styles` folder, and a generic app such as nRF Connect works too.
+
+| | UUID | Access | Value |
+|---|---|---|---|
+| Service | `a7250001-cdb1-4f0a-9045-3b413411711a` | | |
+| Style | `a7250002-cdb1-4f0a-9045-3b413411711a` | read, write, notify | 1 byte, style number from 0. Out-of-range numbers are rejected. |
+| Style names | `a7250003-cdb1-4f0a-9045-3b413411711a` | read | Names separated by `\n`, in number order |
+
+One phone can connect at a time. There is no pairing code, so anyone in range could change the style, which is all the service can do.
+
+**The radio** is the board's ESP32-C6, reached over SDIO through `esp_hosted` (GPIO 14–19, reset on 54), so don't use those pins for CAN. If the C6 is missing or stops responding, BLE is off until the next power-up and the rest of the speedo carries on. `main/ble_style.c` does this by replacing some `esp_hosted` functions that would restart the P4, so `esp_hosted` is pinned to 2.0.17: check those hooks before upgrading it.
+
+**Not tried on hardware yet:** the CAN style frame, BLE and the C6 wiring above, which is taken from the 7-inch board.
 
 Set `DEBUG_STYLE_CYCLE` to 1 in `main/main.c` to cycle the styles every 5 s on the bench, with no button. Nothing is saved while that is on.
 
-**Code:** `main.c` only calls the setters in `main/tach_ui/ui_style.h` (`ui_set_speed_mph`, `ui_set_rpm`, `ui_set_gear`, `ui_set_odo_tenths`). `ui_style.c` keeps the values and passes only the changed ones to the active style in `main/tach_ui/screens/style_*.c`. A style change deletes the old screen before building the new one. To add a style, add it to the enum in `ui_style.h`, write a `style_*.c` with `build`, `update` and `reset`, list it in `s_styles[]` in `ui_style.c`, and add the file to `main/CMakeLists.txt`.
+**Code:** `main.c` only calls the setters in `main/tach_ui/ui_style.h` (`ui_set_speed_mph`, `ui_set_rpm`, `ui_set_gear`, `ui_set_odo_tenths`). `ui_style.c` keeps the values and passes only the changed ones to the active style in `main/tach_ui/screens/style_*.c`. A style change deletes the old screen before building the new one. To add a style, add it to the enum and `UI_STYLE_NAMES` in `ui_style.h`, write a `style_*.c` with `build`, `update` and `reset`, list it in `s_styles[]` in `ui_style.c`, and add the file to `main/CMakeLists.txt`.
 
 The Antonio font (`main/tach_ui/fonts/ui_font_antonio_*.c`) is by Vernon Adams, under the SIL Open Font License 1.1 (`fonts/OFL-Antonio.txt`).
 
