@@ -96,16 +96,19 @@ static volatile uint32_t g_can_speed_ms  = 0;     // time of last speed frame
 
 volatile float g_speed_mph = 0.0f;                // filtered, for display
 
-//-------------DISPLAY STYLE (light ECU IN3 button, saved in NVS)-------------//
+//-------------DISPLAY STYLE (IN3 button, sent to the gauges, saved in NVS)-------------//
 // can_task counts presses of the style button (UI_STYLE_BTN_*, see
 // ui_style.h). gauge_timer (LVGL context) steps the style once per press,
 // after the boot screen has gone; presses during boot are applied then.
+// can_task sends the result to the gauge screens (UI_STYLE_CAN_ID).
 // Set DEBUG_STYLE_CYCLE to 1 to cycle the styles every STYLE_CYCLE_MS on the
 // bench, with no button. The style is not saved while that is on.
 #define DEBUG_STYLE_CYCLE 0
 #define STYLE_CYCLE_MS    5000
 
-static volatile uint8_t g_style_presses = 0; // counted by can_task
+#define STYLE_NONE        0xFF
+static volatile uint8_t g_style_presses = 0;          // counted by can_task
+static volatile uint8_t g_style_shown   = STYLE_NONE; // what can_task sends; NONE until the boot screen has gone
 static bool             g_ui_ready  = false;  // set when the startup sweep begins
 static nvs_handle_t     s_ui_nvs;
 static bool             s_ui_nvs_ok = false;
@@ -187,8 +190,9 @@ static void update_backlight(void) {
 }
 
 static void can_init(void) {
+    // Normal mode, because the speedo sends the style frame.
     twai_general_config_t g_cfg = TWAI_GENERAL_CONFIG_DEFAULT(
-        CAN_TX_GPIO, CAN_RX_GPIO, TWAI_MODE_LISTEN_ONLY);
+        CAN_TX_GPIO, CAN_RX_GPIO, TWAI_MODE_NORMAL);
     g_cfg.rx_queue_len = CAN_RX_QUEUE_LEN;
     // Adjust baud rate macro to match your CAN network (500K is most common):
     twai_timing_config_t  t_cfg = TWAI_TIMING_CONFIG_500KBITS();
@@ -198,12 +202,61 @@ static void can_init(void) {
     ESP_ERROR_CHECK(twai_start());
 }
 
+// A node that sends can be forced off the bus by errors (a short, a wiring
+// fault). It then receives nothing either, so without this the speed and RPM
+// would stay dead until a power cycle.
+static void can_recover(const twai_status_info_t *st) {
+    if (st->state == TWAI_STATE_BUS_OFF) {
+        ESP_LOGW("CAN", "bus off, recovering");
+        twai_initiate_recovery();       // ends in STOPPED
+    } else if (st->state == TWAI_STATE_STOPPED) {
+        twai_start();
+    }
+}
+
+// Send the style on a change and every UI_STYLE_CAN_PERIOD_MS. Single shot, so
+// nothing is resent forever when the bus is unplugged. The driver then also
+// drops a frame that loses arbitration, which is likely for an ID this low in
+// priority, so a failed send is tried again a few times.
+static void style_send(const twai_status_info_t *st) {
+    enum { RETRIES = 10, RETRY_MS = 10 };
+    static uint8_t  sent = STYLE_NONE;
+    static uint32_t sent_ms, failed;
+    static int      retries;
+
+    uint8_t  style = g_style_shown;
+    uint32_t now   = ms_now();
+    if (style == STYLE_NONE || st->state != TWAI_STATE_RUNNING || st->msgs_to_tx > 0) return;
+
+    if (style != sent || now - sent_ms >= UI_STYLE_CAN_PERIOD_MS) {
+        retries = RETRIES;
+    } else if (st->tx_failed_count != failed && retries > 0 && now - sent_ms >= RETRY_MS) {
+        retries--;
+    } else {
+        return;
+    }
+    twai_message_t out = {
+        .ss = 1, .identifier = UI_STYLE_CAN_ID, .data_length_code = 1, .data = { style },
+    };
+    failed = st->tx_failed_count;
+    if (twai_transmit(&out, 0) == ESP_OK) {
+        sent    = style;
+        sent_ms = now;
+    }
+}
+
 void can_task(void *arg) {
     twai_message_t msg;
 
     while (true) {
         bool got = twai_receive(&msg, pdMS_TO_TICKS(100)) == ESP_OK;
         update_backlight();     // also runs on timeouts
+
+        twai_status_info_t st;
+        if (twai_get_status_info(&st) == ESP_OK) {
+            can_recover(&st);
+            style_send(&st);
+        }
         if (!got)
             continue;
 
@@ -296,8 +349,9 @@ static void apply_style_request(void) {
         steps++;
     }
 #endif
-    if (steps == 0) return;
     uint8_t next = (uint8_t)((ui_get_style() + steps) % UI_STYLE_COUNT);
+    g_style_shown = next;
+    if (next == ui_get_style()) return;
     ui_set_style(next);
 #if !DEBUG_STYLE_CYCLE
     if (s_ui_nvs_ok) {   // only on a change, so flash wear stays low

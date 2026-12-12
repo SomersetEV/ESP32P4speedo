@@ -20,8 +20,15 @@
 extern "C" {
 #endif
 
-// ── Styles and the style button (keep in step with gauge_style.h) ────────
+// ── Styles, style frame and button (keep in step with gs_style_input.h) ──
 enum { UI_STYLE_MODERN = 0, UI_STYLE_CLASSIC = 1, UI_STYLE_LCARS = 2, UI_STYLE_COUNT };
+
+// The speedo is in charge of the style on every screen. It sends the style
+// number in byte 0 of this frame on each change and once a second, and the
+// gauge screens follow it. With no frame for 3 s they step on the button
+// below by themselves.
+#define UI_STYLE_CAN_ID          0x7F3
+#define UI_STYLE_CAN_PERIOD_MS   1000
 
 // A push button on the light ECU's IN3 input, reported in its status frame
 // (0x310, every 50 ms by default): byte 0 is the digital input mask, IN3 =
