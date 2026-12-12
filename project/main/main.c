@@ -18,6 +18,7 @@
 #include <math.h>
 #include "esp_timer.h"
 #include "odometer/odometer.h"
+#include "ble_style.h"
 
 //-----Pin Assignment---------//
 
@@ -96,11 +97,12 @@ static volatile uint32_t g_can_speed_ms  = 0;     // time of last speed frame
 
 volatile float g_speed_mph = 0.0f;                // filtered, for display
 
-//-------------DISPLAY STYLE (IN3 button, sent to the gauges, saved in NVS)-------------//
+//-------------DISPLAY STYLE (phone or IN3 button, sent to the gauges, saved in NVS)-------------//
 // can_task counts presses of the style button (UI_STYLE_BTN_*, see
 // ui_style.h). gauge_timer (LVGL context) steps the style once per press,
 // after the boot screen has gone; presses during boot are applied then.
 // can_task sends the result to the gauge screens (UI_STYLE_CAN_ID).
+// A phone can also pick a style over BLE (ble_style.h), by number.
 // Set DEBUG_STYLE_CYCLE to 1 to cycle the styles every STYLE_CYCLE_MS on the
 // bench, with no button. The style is not saved while that is on.
 #define DEBUG_STYLE_CYCLE 0
@@ -332,7 +334,7 @@ void can_task(void *arg) {
 
 //--------------------------------------------------------------------------//
 
-// Step the style once per button press (or bench cycle). Runs in gauge_timer,
+// Apply the phone's choice, then one step per button press (or bench cycle). Runs in gauge_timer,
 // so it holds the LVGL lock. Waits until the boot screen has gone; presses
 // made before then are kept and applied at that point.
 static void apply_style_request(void) {
@@ -349,8 +351,11 @@ static void apply_style_request(void) {
         steps++;
     }
 #endif
-    uint8_t next = (uint8_t)((ui_get_style() + steps) % UI_STYLE_COUNT);
+    uint8_t style = ui_get_style();
+    ble_style_take_request(&style);
+    uint8_t next = (uint8_t)((style + steps) % UI_STYLE_COUNT);
     g_style_shown = next;
+    ble_style_set_current(next);
     if (next == ui_get_style()) return;
     ui_set_style(next);
 #if !DEBUG_STYLE_CYCLE
@@ -510,4 +515,5 @@ void app_main(void) {
     xTaskCreatePinnedToCore(can_task,  "can_task",  4096, NULL,  8, NULL, 0);
     xTaskCreatePinnedToCore(save_miles_task, "save_miles_task", 4096, NULL, 4, NULL, 0);
 
+    ble_style_start(UI_STYLE_COUNT, UI_STYLE_NAMES, style);   // last: the gauge works without it
 }

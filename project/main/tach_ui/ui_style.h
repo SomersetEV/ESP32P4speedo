@@ -54,6 +54,10 @@ lv_obj_t *ui_style_screen(void);          // current style's screen
 void      ui_set_style(uint8_t style);    // rebuild and load; ignores bad numbers
 uint8_t   ui_get_style(void);
 
+// Style names for the phone app, in style-number order, separated by '\n'.
+// Add to this with UI_STYLE_COUNT.
+#define UI_STYLE_NAMES "Modern\nClassic\nLCARS"
+
 // ── Values ───────────────────────────────────────────────────────────────
 void ui_set_speed_mph(int32_t mph);
 void ui_set_rpm(int32_t rpm);             // 0 .. UI_RPM_MAX
