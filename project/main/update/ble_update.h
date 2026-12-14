@@ -3,7 +3,8 @@
 //
 //   service  a7250010-cdb1-4f0a-9045-3b413411711a
 //   control  a7250011-...  write: [1, size (4), crc32 (4), flags] begin or
-//                          resume; flags bit 0 = leave out missing gauges.
+//                          resume; flags bit 0 = leave out missing gauges,
+//                          bits 4-7 = leave out POWER, SOC, TEMPS, SPEEDO.
 //                          [2] cancel. Refused with an ATT error if not possible.
 //   data     a7250012-...  write without response: [offset (4), bytes...]
 //   status   a7250013-...  read, notify: UPDATE_STATUS_SIZE bytes (update.h)

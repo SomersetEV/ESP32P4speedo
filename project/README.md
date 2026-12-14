@@ -60,7 +60,9 @@ python -m esptool --chip esp32p4 read_flash 0x9000 0x6000 odometer_backup.bin
 
 To put it back, use `write_flash 0x9000 odometer_backup.bin`.
 
-**When it runs:** only after the style button is pressed in the vehicle, and only while it is still, out of gear and not charging (`unsafe_to_update()` in `main.c`). If ZombieVerter isn't sending those frames, as on a bench, the button press is the only check.
+**When it runs:** by itself, once the file has been checked and the vehicle has been still, out of gear and not charging for 3 s (`unsafe_to_update()` in `main.c`). It gives up if that takes over 3 minutes. **If ZombieVerter isn't sending those frames, as on a bench, nothing checks that the vehicle is parked,** so start an update from the phone only when it is.
+
+**Choosing screens:** the app can leave any screen out, and by default leaves out those that already have the file's version. The speedo logs each gauge's progress and errors under the tag `UPDATE`.
 
 **New speedo firmware is on trial** until the gauge screen is up, BLE is advertising and something has been received on CAN. If that takes over a minute, or it restarts first, the bootloader goes back to the old version. Firmware flashed over USB isn't on trial.
 

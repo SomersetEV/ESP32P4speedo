@@ -24,7 +24,7 @@
 // This screen and its firmware version, for updates from the phone (update/update.h).
 // Raise the version for every release. The format is fixed: tools read it from
 // the finished firmware.
-#define FW_MARKER "SEVFW:SPEEDO:1.0.0"
+#define FW_MARKER "SEVFW:SPEEDO:1.0.3"
 
 //-----Pin Assignment---------//
 
@@ -124,10 +124,10 @@ static bool             s_ui_nvs_ok = false;
 
 // Call after odometer_init(), which initialises NVS.
 static uint8_t style_load(void) {
-    uint8_t s = UI_STYLE_MODERN;
+    uint8_t s = UI_STYLE_DEFAULT;
     s_ui_nvs_ok = (nvs_open("ui", NVS_READWRITE, &s_ui_nvs) == ESP_OK);
     if (s_ui_nvs_ok) nvs_get_u8(s_ui_nvs, "style", &s);
-    return s < UI_STYLE_COUNT ? s : UI_STYLE_MODERN;
+    return s < UI_STYLE_COUNT ? s : UI_STYLE_DEFAULT;
 }
 
 //------------------------------//
@@ -327,8 +327,7 @@ void can_task(void *arg) {
             int8_t   on  = (msg.data[UI_STYLE_BTN_BYTE] & UI_STYLE_BTN_MASK) ? 1 : 0;
             uint32_t now = ms_now();
             if (btn_prev == 0 && on && now - btn_last_ms >= UI_STYLE_BTN_LOCKOUT_MS) {
-                if (update_takes_button()) update_button();   // it starts the update instead
-                else                       g_style_presses++;
+                g_style_presses++;
                 btn_last_ms = now;
             }
             btn_prev = on;
@@ -383,7 +382,8 @@ static void apply_style_request(void) {
 //-------------FIRMWARE UPDATES (update/update.h)-------------//
 // An update only runs while the vehicle is still, out of gear and not
 // charging. A frame that isn't arriving says nothing either way, so on a
-// bench with no ZombieVerter the button press is the only check.
+// bench with no ZombieVerter nothing is checked: starting the update on the
+// phone is then the only say anyone has in it.
 #define UPDATE_STILL_MPH  0.5f
 #define UPDATE_STILL_RPM  50
 

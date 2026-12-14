@@ -22,7 +22,8 @@
 static const char *TAG = "UPDATE";
 
 #define FRAMES_PER_MS       2         // about half the bus
-#define CONFIRM_TIMEOUT_MS  180000
+#define CONFIRM_TIMEOUT_MS  180000    // to be parked
+#define START_DELAY_MS      3000      // parked for this long, then it starts
 #define QUERY_EVERY_MS      1000
 #define ONLINE_MS           4000      // a gauge not heard for this long is offline
 #define RESULT_SHOWN_MS     5000
@@ -38,17 +39,18 @@ static QueueHandle_t     s_replies;
 static TaskHandle_t      s_task;
 
 static volatile uint8_t  s_phase = UPDATE_IDLE;
-static volatile bool     s_button;
 static volatile bool     s_phone;
 static volatile bool     s_can_heard;
 static volatile bool     s_report;    // tell the phone now
 static uint8_t           s_error;
 static uint32_t          s_phase_ms;
 static bool              s_waiting_safe;
+static uint32_t          s_safe_ms;   // the vehicle has been safe since
 
 static uint8_t          *s_file;      // the uploaded file, kept after a failure for another try
 static uint32_t          s_size, s_crc, s_received;
 static bool              s_skip_missing;
+static uint8_t           s_leave_out;  // bit n: not screen n
 static bundle_t          s_bundle;
 static gu_tx_t           s_tx;
 
@@ -85,7 +87,7 @@ static void drop_file(void) {
 }
 
 //-------------UPLOAD (BLE host task)-------------//
-bool update_begin(uint32_t size, uint32_t crc, bool skip_missing) {
+bool update_begin(uint32_t size, uint32_t crc, bool skip_missing, uint8_t leave_out) {
     if (!s_lock || size < BUNDLE_MIN_SIZE || size > BUNDLE_MAX_SIZE) return false;
     lock();
     bool ok = s_phase == UPDATE_IDLE || s_phase == UPDATE_UPLOADING || s_phase == UPDATE_CONFIRM ||
@@ -99,6 +101,7 @@ bool update_begin(uint32_t size, uint32_t crc, bool skip_missing) {
             s_crc  = crc;
         }
         s_skip_missing = skip_missing;
+        s_leave_out    = leave_out;
         s_own_error    = GU_OK;
         s_own_percent  = 0;
         s_own_wanted   = false;
@@ -190,11 +193,15 @@ static uint8_t unpack_own(const bundle_t *b) {
     return error;
 }
 
+static bool chosen(const bundle_t *b, uint8_t target) {
+    return b->header[target] && !(s_leave_out & (1 << target));
+}
+
 static void check_file(void) {
     bundle_t b;
     bundle_result_t result = bundle_open(s_file, s_size, UPDATE_PUBLIC_KEY, &b);
     uint8_t own_error = GU_OK;
-    if (result == BUNDLE_OK && b.header[GU_SPEEDO]) own_error = unpack_own(&b);
+    if (result == BUNDLE_OK && chosen(&b, GU_SPEEDO)) own_error = unpack_own(&b);
 
     lock();
     if (result != BUNDLE_OK) {
@@ -202,9 +209,9 @@ static void check_file(void) {
         set_phase(UPDATE_FAILED, result == BUNDLE_BAD_SIGNATURE ? UPDATE_ERR_SIGNATURE : UPDATE_ERR_FILE);
     } else {
         s_bundle     = b;
-        s_own_wanted = b.header[GU_SPEEDO] != NULL;
+        s_own_wanted = chosen(&b, GU_SPEEDO);
         s_own_error  = own_error;
-        s_button     = false;
+        s_safe_ms    = ms_now();
         if (own_error) set_phase(UPDATE_FAILED, UPDATE_ERR_SCREEN);
         else           set_phase(UPDATE_CONFIRM, UPDATE_OK);
     }
@@ -227,7 +234,7 @@ static void start_sending(uint32_t now) {
     bool any = false;
     gu_tx_clear(&s_tx);
     for (uint8_t t = 1; t <= GU_GAUGE_COUNT; t++) {
-        if (!s_bundle.header[t] || (s_skip_missing && !online(t, now))) continue;
+        if (!chosen(&s_bundle, t) || (s_skip_missing && !online(t, now))) continue;
         any |= gu_tx_add(&s_tx, s_bundle.header[t], s_bundle.payload[t]);
     }
     if (any) {
@@ -236,18 +243,34 @@ static void start_sending(uint32_t now) {
     } else if (s_own_wanted) {
         set_phase(UPDATE_SPEEDO, UPDATE_OK);
     } else {
-        set_phase(UPDATE_FAILED, UPDATE_ERR_SCREEN);    // only missing gauges
+        set_phase(UPDATE_FAILED, UPDATE_ERR_SCREEN);    // nothing left to update
     }
 }
 
 static void poll_confirm(uint32_t now) {
-    bool pressed = s_button;
-    s_button = false;
     bool unsafe = s_hooks.unsafe();
     if (unsafe != s_waiting_safe) s_report = true;
     s_waiting_safe = unsafe;
-    if (now - s_phase_ms > CONFIRM_TIMEOUT_MS) set_phase(UPDATE_FAILED, UPDATE_ERR_NO_BUTTON);
-    else if (pressed && !unsafe) start_sending(now);
+    if (unsafe) s_safe_ms = now;
+    if (now - s_phase_ms > CONFIRM_TIMEOUT_MS)    set_phase(UPDATE_FAILED, UPDATE_ERR_NOT_PARKED);
+    else if (now - s_safe_ms >= START_DELAY_MS)   start_sending(now);
+}
+
+// One line for each change, to tell afterwards which gauge went wrong and how.
+static void log_gauges(uint32_t now) {
+    static uint32_t last[GU_GAUGE_COUNT + 1];
+    for (uint8_t t = 1; t <= GU_GAUGE_COUNT; t++) {
+        const gu_tx_gauge_t *g = &s_tx.gauge[t];
+        bool     on  = online(t, now);
+        uint32_t key = (uint32_t)on | g->ready << 1 | g->applied << 2 | g->finished << 3 | g->unconfirmed << 4 |
+                       (uint32_t)g->state << 8 | (uint32_t)g->error << 16 | (uint32_t)g->reported_error << 24;
+        if (key == last[t]) continue;
+        last[t] = key;
+        ESP_LOGI(TAG, "%s: %s %u.%u.%u%s, state %u, %d%%%s%s%s, error %u, its own %u", gu_target_name(t),
+                 on ? "online" : "silent", g->version.major, g->version.minor, g->version.patch,
+                 g->unconfirmed ? " on trial" : "", g->state, gu_tx_percent(&s_tx, t), g->ready ? ", ready" : "",
+                 g->applied ? ", installing" : "", g->finished ? ", finished" : "", g->error, g->reported_error);
+    }
 }
 
 static void poll_gauges(uint32_t now) {
@@ -353,6 +376,7 @@ static void update_task(void *arg) {
         }
         if (s_phase == UPDATE_CONFIRM) poll_confirm(now);
         else if (update_sending())     poll_gauges(now);
+        log_gauges(now);
         uint8_t phase = s_phase;
         unlock();
 
@@ -400,9 +424,7 @@ bool update_can_frame(const twai_message_t *msg) {
     return true;
 }
 
-bool update_takes_button(void) { return s_phase == UPDATE_CONFIRM; }
-void update_button(void)       { s_button = true; }
-bool update_sending(void)      { return s_phase == UPDATE_SENDING || s_phase == UPDATE_GAUGES; }
+bool update_sending(void) { return s_phase == UPDATE_SENDING || s_phase == UPDATE_GAUGES; }
 
 //-------------DISPLAY-------------//
 bool update_view(char *text, size_t size, int *percent) {
@@ -417,7 +439,7 @@ bool update_view(char *text, size_t size, int *percent) {
             // Only a signed file gets this far, but even so never cover the
             // speed of a moving vehicle.
             show = !s_hooks.unsafe();
-            snprintf(text, size, "Update ready\nPress the style\nbutton to start");
+            snprintf(text, size, "Update\nstarting");
             break;
         case UPDATE_SENDING:
             if (s_tx.current) {
@@ -486,6 +508,7 @@ void update_status(uint8_t out[UPDATE_STATUS_SIZE]) {
         put_screen(out + 8 * t, flags, gu_tx_percent(&s_tx, t), error, g->version);
     }
     uint8_t flags = UPDATE_FLAG_ONLINE;
+    flags |= UPDATE_FLAG_CAN_CHOOSE;
     if (s_own_wanted) flags |= UPDATE_FLAG_INCLUDED;
     if (s_on_trial)   flags |= UPDATE_FLAG_ON_TRIAL;
     put_screen(out + 8 * GU_SPEEDO, flags, s_own_percent, s_own_error, s_version);

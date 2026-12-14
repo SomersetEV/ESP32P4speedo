@@ -23,10 +23,14 @@ extern "C" {
 // ── Styles, style frame and button (keep in step with gs_style_input.h) ──
 enum { UI_STYLE_MODERN = 0, UI_STYLE_CLASSIC = 1, UI_STYLE_LCARS = 2, UI_STYLE_COUNT };
 
+// Shown until a style has been chosen and saved. Same as the gauges' GS_STYLE_DEFAULT.
+#define UI_STYLE_DEFAULT UI_STYLE_LCARS
+
 // The speedo is in charge of the style on every screen. It sends the style
 // number in byte 0 of this frame on each change and once a second, and the
-// gauge screens follow it. With no frame for 3 s they step on the button
-// below by themselves.
+// gauge screens follow it. The first frame goes out as the startup sweep
+// begins, and the gauges start their own sweeps on it: don't send it earlier.
+// With no frame for 3 s they step on the button below by themselves.
 #define UI_STYLE_CAN_ID          0x7F3
 #define UI_STYLE_CAN_PERIOD_MS   1000
 

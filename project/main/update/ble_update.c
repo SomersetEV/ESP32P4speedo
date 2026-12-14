@@ -17,6 +17,7 @@ static uint16_t s_status_handle;          // 0 until the service is registered
 
 enum { OP_BEGIN = 1, OP_CANCEL = 2 };
 #define FLAG_SKIP_MISSING 0x01
+#define LEAVE_OUT(flags)  (((flags) >> 4) << GU_POWER)     // bits 4-7: screens 1-4
 
 static int control_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg) {
     uint8_t  d[10];
@@ -25,7 +26,7 @@ static int control_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_c
     if (os_mbuf_copydata(ctxt->om, 0, len, d) != 0) return BLE_ATT_ERR_UNLIKELY;
 
     if (d[0] == OP_BEGIN && len == 10) {
-        if (!update_begin(gu_get_u32(d + 1), gu_get_u32(d + 5), d[9] & FLAG_SKIP_MISSING))
+        if (!update_begin(gu_get_u32(d + 1), gu_get_u32(d + 5), d[9] & FLAG_SKIP_MISSING, LEAVE_OUT(d[9])))
             return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
         // Both only speed things up, so a refusal doesn't matter.
         ble_gap_set_prefered_le_phy(conn, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
