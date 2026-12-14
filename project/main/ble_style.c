@@ -13,6 +13,7 @@
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "hosted_os_abstraction.h"
+#include "update/ble_update.h"
 
 static const char *TAG = "BLE";
 
@@ -27,6 +28,7 @@ static const char      *s_names;
 static _Atomic uint8_t  s_current;
 static _Atomic int      s_request = NO_REQUEST;
 static _Atomic(TaskHandle_t) s_task;      // set once the service is running
+static volatile bool    s_running;        // has advertised
 static uint16_t         s_style_handle;
 static uint8_t          s_addr_type;
 
@@ -133,9 +135,11 @@ static const struct ble_gatt_svc_def s_services[] = {
 };
 
 //-------------ADVERTISING AND CONNECTIONS-------------//
-static void wake_task(void) {
+enum { WAKE_STYLE = 1, WAKE_UPDATE = 2 };
+
+static void wake_task(uint32_t what) {
     TaskHandle_t task = s_task;
-    if (task) xTaskNotifyGive(task);
+    if (task) xTaskNotify(task, what, eSetBits);
 }
 
 static int on_gap_event(struct ble_gap_event *event, void *arg);
@@ -147,9 +151,11 @@ static void advertise(void) {
     };
     int rc = ble_gap_adv_start(s_addr_type, NULL, BLE_HS_FOREVER, &params, on_gap_event, NULL);
     if (rc != 0) ESP_LOGW(TAG, "advertising did not start: %d", rc);
+    else         s_running = true;
 }
 
 static int on_gap_event(struct ble_gap_event *event, void *arg) {
+    ble_update_gap_event(event);
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         ESP_LOGI(TAG, "connect: status %d", event->connect.status);
@@ -161,7 +167,7 @@ static int on_gap_event(struct ble_gap_event *event, void *arg) {
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
         // Send the style at once, in case it changed after the phone read it.
-        if (event->subscribe.cur_notify) wake_task();
+        if (event->subscribe.cur_notify) wake_task(WAKE_STYLE | WAKE_UPDATE);
         break;
     default:
         break;
@@ -220,6 +226,8 @@ static esp_err_t service_start(void) {
     int rc = ble_svc_gap_device_name_set(BLE_STYLE_DEVICE_NAME);
     if (rc == 0) rc = ble_gatts_count_cfg(s_services);
     if (rc == 0) rc = ble_gatts_add_svcs(s_services);
+    if (rc == 0) rc = ble_gatts_count_cfg(ble_update_services());
+    if (rc == 0) rc = ble_gatts_add_svcs(ble_update_services());
     if (rc != 0) {
         ESP_LOGE(TAG, "GATT service rejected: %d", rc);
         return ESP_FAIL;
@@ -241,8 +249,10 @@ static void ble_task(void *arg) {
     // Notifications are sent from here, because the BLE host can block if the
     // radio link stalls and the display must not wait for it.
     while (1) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        ble_gatts_chr_updated(s_style_handle);   // subscribed phones only
+        uint32_t what = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &what, portMAX_DELAY);
+        if (what & WAKE_STYLE)  ble_gatts_chr_updated(s_style_handle);   // subscribed phones only
+        if (what & WAKE_UPDATE) ble_update_notify();
     }
 }
 
@@ -262,5 +272,9 @@ bool ble_style_take_request(uint8_t *style) {
 }
 
 void ble_style_set_current(uint8_t style) {
-    if (atomic_exchange(&s_current, style) != style) wake_task();
+    if (atomic_exchange(&s_current, style) != style) wake_task(WAKE_STYLE);
 }
+
+void ble_style_notify_update(void) { wake_task(WAKE_UPDATE); }
+
+bool ble_style_running(void) { return s_running; }

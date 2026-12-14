@@ -9,6 +9,8 @@
 //                              Numbers out of range are rejected.
 //   style names  a7250003-...  read; names separated by '\n', in number order
 //
+// The service for firmware updates (update/ble_update.h) is registered here too.
+//
 // None of the calls below wait for the radio, so they are safe with the LVGL
 // lock held. If the C6 is missing or faulty the speedo runs on without BLE.
 #pragma once
@@ -27,3 +29,9 @@ bool ble_style_take_request(uint8_t *style);
 // Tell the service which style is on screen. A connected phone is notified
 // when it changes.
 void ble_style_set_current(uint8_t style);
+
+// Have the update service's status sent to a connected phone.
+void ble_style_notify_update(void);
+
+// True once the speedo is advertising.
+bool ble_style_running(void);

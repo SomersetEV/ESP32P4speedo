@@ -36,11 +36,47 @@ The speedo is in charge of the style on all four screens. It takes it from a pho
 | Style | `a7250002-cdb1-4f0a-9045-3b413411711a` | read, write, notify | 1 byte, style number from 0. Out-of-range numbers are rejected. |
 | Style names | `a7250003-cdb1-4f0a-9045-3b413411711a` | read | Names separated by `\n`, in number order |
 
-One phone can connect at a time. There is no pairing code, so anyone in range could change the style, which is all the service can do.
+One phone can connect at a time. There is no pairing code, so anyone in range could change the style, which is all this service can do. The update service below accepts only signed files.
 
 **The radio** is the board's ESP32-C6, reached over SDIO through `esp_hosted` (GPIO 14–19, reset on 54), so don't use those pins for CAN. If the C6 is missing or stops responding, BLE is off until the next power-up and the rest of the speedo carries on. `main/ble_style.c` does this by replacing some `esp_hosted` functions that would restart the P4, so `esp_hosted` is pinned to 2.0.17: check those hooks before upgrading it.
 
 **Not tried on hardware yet:** the CAN style frame, BLE and the C6 wiring above, which is taken from the 7-inch board.
+
+## Updates from the phone
+
+The speedo takes one signed file from the phone app over BLE, updates the three gauges over CAN, and then updates itself. How to make the file, and what happens during an update, is in the gauge repo's README (`Ultimate_Gauge_Screens`, "Updates from the phone"). **Not tried on hardware yet.**
+
+**Before the first build,** make the signing key. The build stops until this is done:
+
+```sh
+~/.platformio/penv/Scripts/python tools/make_bundle.py keygen      # in the gauge repo
+```
+
+**The first flash with this firmware must be over USB,** because the partition table has changed to two app slots. The odometer is in the `nvs` partition, which hasn't moved and which a normal flash leaves alone. **Never use `erase-flash`.** To be safe, write down the mileage and save a copy first:
+
+```sh
+python -m esptool --chip esp32p4 read_flash 0x9000 0x6000 odometer_backup.bin
+```
+
+To put it back, use `write_flash 0x9000 odometer_backup.bin`.
+
+**When it runs:** only after the style button is pressed in the vehicle, and only while it is still, out of gear and not charging (`unsafe_to_update()` in `main.c`). If ZombieVerter isn't sending those frames, as on a bench, the button press is the only check.
+
+**New speedo firmware is on trial** until the gauge screen is up, BLE is advertising and something has been received on CAN. If that takes over a minute, or it restarts first, the bootloader goes back to the old version. Firmware flashed over USB isn't on trial.
+
+**BLE service** `a7250010-cdb1-4f0a-9045-3b413411711a`, beside the style service:
+
+| | UUID | Access | Value |
+|---|---|---|---|
+| Control | `a7250011-...` | write | Begin or resume an upload, cancel |
+| Data | `a7250012-...` | write without response | 4-byte offset, then part of the file |
+| Status | `a7250013-...` | read, notify | Phase, bytes received, and each screen's version, progress and error |
+
+The exact bytes are in `main/update/ble_update.h` and `update.h`.
+
+**Code,** all in `main/update/`: `update.c` runs the update, `update_bundle.c` checks the file (desktop test in `test_bundle.c`), `ble_update.c` is the BLE service. `gu_protocol` and `gu_sender` are copies from the gauge repo's `shared/GaugeUpdate/src`: keep them identical. Raise the version in `FW_MARKER` in `main.c` for every release.
+
+## Bench testing and code
 
 Set `DEBUG_STYLE_CYCLE` to 1 in `main/main.c` to cycle the styles every 5 s on the bench, with no button. Nothing is saved while that is on.
 

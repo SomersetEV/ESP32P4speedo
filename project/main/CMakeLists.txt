@@ -2,6 +2,11 @@ idf_component_register(
     SRCS 
         "main.c"
         "ble_style.c"
+        "update/update.c"
+        "update/update_bundle.c"
+        "update/ble_update.c"
+        "update/gu_protocol.c"
+        "update/gu_sender.c"
         "tach_ui/ui.c"
         "tach_ui/ui_style.c"
         "tach_ui/screens/style_modern.c"

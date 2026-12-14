@@ -19,22 +19,29 @@
 #include "esp_timer.h"
 #include "odometer/odometer.h"
 #include "ble_style.h"
+#include "update/update.h"
+
+// This screen and its firmware version, for updates from the phone (update/update.h).
+// Raise the version for every release. The format is fixed: tools read it from
+// the finished firmware.
+#define FW_MARKER "SEVFW:SPEEDO:1.0.0"
 
 //-----Pin Assignment---------//
 
 // CAN bus (MCP2551 transceiver)
 // NOTE: MCP2551 RXD output is 5V — use 10kΩ+20kΩ voltage divider before ESP32 RX pin.
 //       MCP2551 TXD input accepts 3.3V logic directly from ESP32.
-// Set both to the GPIO numbers the transceiver is wired to. The build stops
-// until they are set: the old placeholder (GPIO0 for both) received nothing.
-#define CAN_TX_PIN   -1          // ESP32 TX → MCP2551 TXD
-#define CAN_RX_PIN   -1          // MCP2551 RXD → (voltage divider) → ESP32 RX
+// The holes marked 22 and 21 face each other on the board's 40-pin header, and
+// the board itself uses neither. Change these if it is wired elsewhere.
+#define CAN_TX_PIN   22          // ESP32 TX → MCP2551 TXD
+#define CAN_RX_PIN   21          // MCP2551 RXD → (voltage divider) → ESP32 RX
 #if (CAN_TX_PIN < 0) || (CAN_RX_PIN < 0) || (CAN_TX_PIN == CAN_RX_PIN)
 #error "Set CAN_TX_PIN / CAN_RX_PIN in main.c to the GPIOs wired to the MCP2551"
 #endif
 #define CAN_TX_GPIO  ((gpio_num_t)CAN_TX_PIN)
 #define CAN_RX_GPIO  ((gpio_num_t)CAN_RX_PIN)
 #define CAN_RX_QUEUE_LEN 32
+#define CAN_TX_QUEUE_LEN 32     // firmware updates to the gauges send 2 frames per ms
 
 // ZombieVerter mapped CAN messages
 // Direction: Zombie "dir" spot value, TX map: pos 0, 8 bits, gain 1
@@ -196,6 +203,7 @@ static void can_init(void) {
     twai_general_config_t g_cfg = TWAI_GENERAL_CONFIG_DEFAULT(
         CAN_TX_GPIO, CAN_RX_GPIO, TWAI_MODE_NORMAL);
     g_cfg.rx_queue_len = CAN_RX_QUEUE_LEN;
+    g_cfg.tx_queue_len = CAN_TX_QUEUE_LEN;
     // Adjust baud rate macro to match your CAN network (500K is most common):
     twai_timing_config_t  t_cfg = TWAI_TIMING_CONFIG_500KBITS();
     twai_filter_config_t  f_cfg = TWAI_FILTER_CONFIG_ACCEPT_ALL();
@@ -228,7 +236,9 @@ static void style_send(const twai_status_info_t *st) {
 
     uint8_t  style = g_style_shown;
     uint32_t now   = ms_now();
-    if (style == STYLE_NONE || st->state != TWAI_STATE_RUNNING || st->msgs_to_tx > 0) return;
+    if (style == STYLE_NONE || st->state != TWAI_STATE_RUNNING) return;
+    // During an update the queue is rarely empty, and the gauges still need the style.
+    if (st->msgs_to_tx > 0 && !update_sending()) return;
 
     if (style != sent || now - sent_ms >= UI_STYLE_CAN_PERIOD_MS) {
         retries = RETRIES;
@@ -265,6 +275,8 @@ void can_task(void *arg) {
         // Only standard data frames carry anything we decode.
         if (msg.extd || msg.rtr)
             continue;
+        if (update_can_frame(&msg))     // a gauge's answer about a firmware update
+            continue;
 
         // ── Motor RPM (Zombie "speed", int16 little-endian) ──────────────
         if (msg.identifier == ZOMBIE_RPM_CAN_ID &&
@@ -281,7 +293,7 @@ void can_task(void *arg) {
         if (msg.identifier == ZOMBIE_DIR_CAN_ID &&
             msg.data_length_code > ZOMBIE_DIR_BYTE) {
             int8_t dir = (int8_t)msg.data[ZOMBIE_DIR_BYTE];
-            g_can_gear_idx = (dir == -1) ? 0 : (dir == 1) ? 2 : 1;
+            g_can_gear_idx = (dir == -1) ? 0 : (dir == 1) ? 2 : 1;   // unsafe_to_update() relies on 1 = not in gear
             g_can_gear_ms  = ms_now();
             g_gear_seen    = true;
         }
@@ -315,7 +327,8 @@ void can_task(void *arg) {
             int8_t   on  = (msg.data[UI_STYLE_BTN_BYTE] & UI_STYLE_BTN_MASK) ? 1 : 0;
             uint32_t now = ms_now();
             if (btn_prev == 0 && on && now - btn_last_ms >= UI_STYLE_BTN_LOCKOUT_MS) {
-                g_style_presses++;
+                if (update_takes_button()) update_button();   // it starts the update instead
+                else                       g_style_presses++;
                 btn_last_ms = now;
             }
             btn_prev = on;
@@ -367,6 +380,66 @@ static void apply_style_request(void) {
 }
 
 
+//-------------FIRMWARE UPDATES (update/update.h)-------------//
+// An update only runs while the vehicle is still, out of gear and not
+// charging. A frame that isn't arriving says nothing either way, so on a
+// bench with no ZombieVerter the button press is the only check.
+#define UPDATE_STILL_MPH  0.5f
+#define UPDATE_STILL_RPM  50
+
+// Reads the time after the stamp: the other way round, a frame arriving in
+// between would look 49 days old.
+static bool recent(const volatile uint32_t *stamp, uint32_t timeout) {
+    uint32_t at = *stamp;
+    return ms_now() - at <= timeout;
+}
+
+static bool unsafe_to_update(void) {
+    bool moving  = g_can_speed_mph > UPDATE_STILL_MPH && recent(&g_can_speed_ms, SPEED_TIMEOUT_MS);
+    bool turning = g_can_rpm > UPDATE_STILL_RPM && recent(&g_can_rpm_ms, RPM_TIMEOUT_MS);
+    bool in_gear = g_gear_seen && g_can_gear_idx != UI_GEAR_N && recent(&g_can_gear_ms, GEAR_TIMEOUT_MS);
+    bool chg     = g_charging && recent(&g_charging_ms, CHARGE_TIMEOUT_MS);
+    return moving || turning || in_gear || chg;
+}
+
+static bool screen_running(void) { return g_ui_ready; }
+
+// Messages over the gauge. Runs in gauge_timer, so it holds the LVGL lock.
+static void show_update(void) {
+    static lv_obj_t *cover, *label, *bar;
+    char text[64];
+    int  percent;
+    if (!g_ui_ready) return;
+    if (!update_view(text, sizeof(text), &percent)) {
+        if (cover) lv_obj_del(cover);
+        cover = NULL;
+        return;
+    }
+    if (text[0] == '\0') return;      // no news
+    if (!cover) {
+        cover = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(cover);
+        lv_obj_set_size(cover, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_style_bg_color(cover, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(cover, LV_OPA_COVER, 0);
+        label = lv_label_create(cover);
+        lv_obj_set_style_text_font(label, &lv_font_montserrat_44, 0);
+        lv_obj_set_style_text_color(label, lv_color_white(), 0);
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(label, LV_ALIGN_CENTER, 0, -40);
+        bar = lv_bar_create(cover);
+        lv_obj_set_size(bar, 440, 24);
+        lv_obj_align(bar, LV_ALIGN_CENTER, 0, 90);
+    }
+    if (strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
+    if (percent < 0) {
+        if (!lv_obj_has_flag(bar, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        if (lv_obj_has_flag(bar, LV_OBJ_FLAG_HIDDEN)) lv_obj_clear_flag(bar, LV_OBJ_FLAG_HIDDEN);
+        lv_bar_set_value(bar, percent, LV_ANIM_OFF);      // does nothing if unchanged
+    }
+}
+
 // ── Startup sweep ─────────────────────────────────────────────────────────
 // Called by ui.c once the boot screen transition fires.
 // gauge_timer runs the sweep for STARTUP_TICKS × 10 ms, then hands off to live data.
@@ -392,6 +465,7 @@ static const int sweep_gear_seq[] = {0, 1, 2, 1};
 void gauge_timer(lv_timer_t * t) {
 
     apply_style_request();
+    show_update();
 
     // ── Startup sweep ─────────────────────────────────────────────────────
     if (g_startup_active) {
@@ -515,5 +589,13 @@ void app_main(void) {
     xTaskCreatePinnedToCore(can_task,  "can_task",  4096, NULL,  8, NULL, 0);
     xTaskCreatePinnedToCore(save_miles_task, "save_miles_task", 4096, NULL, 4, NULL, 0);
 
+    update_start(&(update_hooks_t) {
+        .marker         = FW_MARKER,
+        .unsafe         = unsafe_to_update,
+        .screen_running = screen_running,
+        .ble_running    = ble_style_running,
+        .notify_phone   = ble_style_notify_update,
+        .before_restart = odometer_force_save,
+    });
     ble_style_start(UI_STYLE_COUNT, UI_STYLE_NAMES, style);   // last: the gauge works without it
 }
