@@ -42,6 +42,9 @@ static volatile uint16_t s_code;                // on the screen now, or 0
 static uint32_t          s_code_ms;
 static int               s_code_tries;
 
+static charge_test_t     s_charge_test;
+static uint32_t          s_charge_session;      // the phone that asked for it
+
 static live_t            s_live;                // guarded by s_live_mux: the CAN task must not wait long
 static portMUX_TYPE      s_live_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -68,7 +71,10 @@ bool vehicle_can_frame(const twai_message_t *msg) {
     return true;
 }
 
+bool vehicle_charge_test(void) { return s_charge_test.on; }
+
 void vehicle_watch_frame(const twai_message_t *msg) {
+    if (s_requests) charge_test_heard(&s_charge_test, msg->identifier);
     if (msg->identifier != LIGHT_STATUS_ID && msg->identifier != LIGHT_THERMAL_ID) return;
     uint32_t now = ms_now();
     taskENTER_CRITICAL(&s_live_mux);
@@ -215,6 +221,11 @@ static zombie_result_t set_odometer(uint32_t metres) {
 static zombie_result_t ask_live(void) {
     live_t next = { 0 };
     zombie_result_t r = live_ask(&next, &OPS);
+    charge_test_asked(&s_charge_test, r);
+    if (s_charge_test.on) {
+        next = (live_t) { .result = ZOMBIE_OK, .opmode = 4 };       // Charge
+        r    = ZOMBIE_OK;
+    }
     taskENTER_CRITICAL(&s_live_mux);
     next.light   = s_live.light;
     next.thermal = s_live.thermal;
@@ -241,6 +252,14 @@ static zombie_result_t carry_out(const request_t *q) {
     if (op == VEHICLE_ENABLE || op == VEHICLE_ENABLE_BENCH) return enable(q, get_u16(q->data + 2));
     if (op == VEHICLE_ODOMETER) return set_odometer(get_u32(q->data + 2));
     if (s_hooks.in_gear()) return ZOMBIE_NOT_PARKED;
+    if (op == VEHICLE_CHARGE_TEST) {
+        if (!q->data[2]) {
+            charge_test_stop(&s_charge_test);
+            return ZOMBIE_OK;
+        }
+        s_charge_session = q->session;
+        return charge_test_start(&s_charge_test);
+    }
     if (op == VEHICLE_LOCK) return immobiliser_lock(&s_immobiliser);
     if (op == VEHICLE_SET) return set_setting(get_u16(q->data + 2), (int32_t)get_u32(q->data + 4));
     zombie_result_t r = op == VEHICLE_DISABLE ? immobiliser_disable(&s_immobiliser)
@@ -265,10 +284,14 @@ static void vehicle_task(void *arg) {
     int       shown_state  = -1;
     while (1) {
         if (!update_sending()) immobiliser_tick(&s_immobiliser);        // first: it may have to lock
+        if (s_charge_test.on && (s_charge_session != s_session || s_hooks.moving() || s_hooks.in_gear()))
+            charge_test_stop(&s_charge_test);
+        charge_test_tick(&s_charge_test);       // twice, as each of the others can take half a second
         if (xQueueReceive(s_requests, &q, pdMS_TO_TICKS(TICK_MS)) == pdTRUE) {
             set_result(q.data[1], ZOMBIE_WORKING);
             set_result(q.data[1], carry_out(&q));
         }
+        charge_test_tick(&s_charge_test);
         if (s_code && ms_now() - s_code_ms > CODE_MS) s_code = 0;
         uint32_t tenths = (uint32_t)(odometer_get_meters() / ODOMETER_STEP_M);
         bool     parked = !s_hooks.moving() && !s_hooks.in_gear();
@@ -290,6 +313,7 @@ void vehicle_start(const vehicle_hooks_t *hooks) {
     s_lock     = xSemaphoreCreateMutex();
     QueueHandle_t requests = xQueueCreate(4, sizeof(request_t));
     if (!s_replies || !s_lock || !requests) return;
+    s_charge_test.can = &OPS;
     new_challenge();
     const immobiliser_config_t config = load_config();
     esp_reset_reason_t reason = esp_reset_reason();
@@ -301,8 +325,8 @@ void vehicle_start(const vehicle_hooks_t *hooks) {
 
 //-------------BLE-------------//
 bool vehicle_request(const uint8_t *data, size_t len) {
-    static const uint8_t lengths[] = { 0, 2, 8, 2, 6, 2, 20, 18, 2, 20, 2, 2, 2 };     // by operation
-    if (!s_requests || len < 2 || data[0] < VEHICLE_READ || data[0] > VEHICLE_ASK_LIVE ||
+    static const uint8_t lengths[] = { 0, 2, 8, 2, 6, 2, 20, 18, 2, 20, 2, 2, 2, 3 };     // by operation
+    if (!s_requests || len < 2 || data[0] < VEHICLE_READ || data[0] > VEHICLE_CHARGE_TEST ||
         len != lengths[data[0]]) return false;
     if (data[0] == VEHICLE_SET && !zombie_is_setting(get_u16(data + 2))) return false;
     if (data[0] == VEHICLE_ODOMETER && get_u32(data + 2) >= ODOMETER_MAX_M) return false;
@@ -327,6 +351,8 @@ void vehicle_live(uint8_t out[LIVE_SIZE]) {
     live_t live = s_live;
     taskEXIT_CRITICAL(&s_live_mux);
     live_pack(&live, s_requests ? s_hooks.brightness() : 0, now, out);
+    out[3] |= LIVE_FLAG_CAN_TEST;
+    if (s_charge_test.on) out[3] |= LIVE_FLAG_CHARGE_TEST;
 }
 
 void vehicle_status(uint8_t out[VEHICLE_STATUS_SIZE]) {

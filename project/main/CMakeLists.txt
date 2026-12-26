@@ -6,6 +6,7 @@ idf_component_register(
         "vehicle/zombie.c"
         "vehicle/immobiliser.c"
         "vehicle/live.c"
+        "vehicle/charge_test.c"
         "vehicle/ble_vehicle.c"
         "update/update.c"
         "update/update_bundle.c"

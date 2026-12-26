@@ -25,7 +25,7 @@
 // This screen and its firmware version, for updates from the phone (update/update.h).
 // Raise the version for every release. The format is fixed: tools read it from
 // the finished firmware.
-#define FW_MARKER "SEVFW:SPEEDO:1.0.10"
+#define FW_MARKER "SEVFW:SPEEDO:1.0.11"
 
 //-----Pin Assignment---------//
 
@@ -193,7 +193,7 @@ static void update_backlight(void) {
     static int last_level = -1;
     uint32_t t = ms_now();
     bool side = g_sidelights_on && (t - g_sidelights_ms) <= SIDELIGHT_TIMEOUT_MS;
-    bool chg  = g_charging      && (t - g_charging_ms)   <= CHARGE_TIMEOUT_MS;
+    bool chg  = vehicle_charge_test() || (g_charging && (t - g_charging_ms) <= CHARGE_TIMEOUT_MS);
     int level = chg ? BL_OFF : (side ? BL_DIM : BL_NORMAL);
     if (level != last_level) {
         bsp_display_brightness_set(level);
@@ -414,7 +414,7 @@ static bool vehicle_in_gear(void) {
 }
 
 static bool unsafe_to_update(void) {
-    bool chg = g_charging && recent(&g_charging_ms, CHARGE_TIMEOUT_MS);
+    bool chg = vehicle_charge_test() || (g_charging && recent(&g_charging_ms, CHARGE_TIMEOUT_MS));
     return vehicle_moving() || vehicle_in_gear() || chg;
 }
 

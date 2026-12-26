@@ -27,6 +27,8 @@
 #define LIVE_FLAG_LIGHT_ECU     0x01    // that frame is recent
 #define LIVE_FLAG_THERMAL       0x02    // and that one
 #define LIVE_FLAG_OLD_ERRORS    0x04    // error numbers from before PWMCONFIGERROR took 10
+#define LIVE_FLAG_CHARGE_TEST   0x08    // only pretending to charge (charge_test.h)
+#define LIVE_FLAG_CAN_TEST      0x10    // this firmware can do that
 
 typedef struct {
     uint8_t  data[8];

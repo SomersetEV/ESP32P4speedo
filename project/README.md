@@ -101,9 +101,11 @@ The phone app can set the odometer, change five ZombieVerter settings (`MotActiv
 
 **The app's Status page** shows the ZombieVerter's mode, status and errors, asked for by SDO once a second while the page is open, and the light ECU's inputs and outputs from its frames `0x310` and `0x314`. Error numbers from 10 up depend on the ZombieVerter's version, because `PWMCONFIGERROR` was put in the middle of its list. Versions that have it also have the `uptime` value (2113), so the speedo looks for that.
 
+**Bench test of charge mode:** started on the Status page when no ZombieVerter answers. The speedo then sends the charge port's frame `0x357` with PortState 3, and a state of charge in `0x355` that climbs from 60%, unless a real BMS is heard. So the speedo, Power and Temps go dark and SOC stays lit, as in the car. It ends when the phone goes away, after ten minutes, or at once if a ZombieVerter answers or a real charge port is heard. While it runs, no update will start.
+
 **BLE service** `a7250020-cdb1-4f0a-9045-3b413411711a`: request `a7250021-...` (write) and status `a7250022-...` (read, notify). The bytes are in `main/vehicle/vehicle.h`. `a7250023-...` (read) is for the Status page, see `live.h`. The PIN never leaves the phone. A key made from it is sent once, when the immobiliser is turned on, and after that the phone only proves it has the key. Turning it on needs a code from the speedo's screen.
 
-**Code,** all in `main/vehicle/`: `zombie.c` is the SDO client and its checks, `immobiliser.c` decides when to lock, `live.c` collects the Status page, and all three have desktop tests (`test_*.c`). `vehicle.c` carries out the phone's requests in a task of its own.
+**Code,** all in `main/vehicle/`: `zombie.c` is the SDO client and its checks, `immobiliser.c` decides when to lock, `live.c` collects the Status page, `charge_test.c` pretends to charge, and all four have desktop tests (`test_*.c`). `vehicle.c` carries out the phone's requests in a task of its own.
 
 ## Bench testing and code
 
