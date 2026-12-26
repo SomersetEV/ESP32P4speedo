@@ -30,6 +30,9 @@ void vehicle_watch_frame(const twai_message_t *msg);
 // The bench test of charge mode is on: this screen has to act as if charging.
 bool vehicle_charge_test(void);
 
+// CAN task: at least five times a second.
+void vehicle_can_tick(void);
+
 // LVGL task: what to show over the gauge. False when there is nothing to show.
 bool vehicle_view(char *text, size_t size);
 

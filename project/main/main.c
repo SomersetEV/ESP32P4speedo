@@ -25,7 +25,7 @@
 // This screen and its firmware version, for updates from the phone (update/update.h).
 // Raise the version for every release. The format is fixed: tools read it from
 // the finished firmware.
-#define FW_MARKER "SEVFW:SPEEDO:1.0.11"
+#define FW_MARKER "SEVFW:SPEEDO:1.0.12"
 
 //-----Pin Assignment---------//
 
@@ -267,6 +267,7 @@ void can_task(void *arg) {
     while (true) {
         bool got = twai_receive(&msg, pdMS_TO_TICKS(100)) == ESP_OK;
         update_backlight();     // also runs on timeouts
+        vehicle_can_tick();
 
         twai_status_info_t st;
         if (twai_get_status_info(&st) == ESP_OK) {

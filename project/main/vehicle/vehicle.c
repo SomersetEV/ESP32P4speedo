@@ -73,6 +73,8 @@ bool vehicle_can_frame(const twai_message_t *msg) {
 
 bool vehicle_charge_test(void) { return s_charge_test.on; }
 
+void vehicle_can_tick(void) { charge_test_send(&s_charge_test); }
+
 void vehicle_watch_frame(const twai_message_t *msg) {
     if (s_requests) charge_test_heard(&s_charge_test, msg->identifier);
     if (msg->identifier != LIGHT_STATUS_ID && msg->identifier != LIGHT_THERMAL_ID) return;
@@ -286,7 +288,6 @@ static void vehicle_task(void *arg) {
         if (!update_sending()) immobiliser_tick(&s_immobiliser);        // first: it may have to lock
         if (s_charge_test.on && (s_charge_session != s_session || s_hooks.moving() || s_hooks.in_gear()))
             charge_test_stop(&s_charge_test);
-        charge_test_tick(&s_charge_test);       // twice, as each of the others can take half a second
         if (xQueueReceive(s_requests, &q, pdMS_TO_TICKS(TICK_MS)) == pdTRUE) {
             set_result(q.data[1], ZOMBIE_WORKING);
             set_result(q.data[1], carry_out(&q));
