@@ -18,7 +18,7 @@ The speedo has three looks, which show the same values (speed, RPM, gear and odo
 
 | # | Style | Look |
 |---|-------|------|
-| 0 | Modern | The original screen |
+| 0 | Modern | Near-black face with a ring of chunky white RPM bars led by an orange one (red from 9000 rpm), large speed, R/N/D blocks, in the Saira font |
 | 1 | Classic | Smiths / Series Land Rover: speed dial and needle with a digital mph window, rev counter sub-dial with a red zone, R/N/D lamps, drum odometer |
 | 2 | LCARS | Segmented RPM band (orange, gold, red), large speed, R/N/D pills, ODO row, in the Antonio font |
 
@@ -44,7 +44,7 @@ One phone can connect at a time. There is no pairing code, so anyone in range co
 
 ## Updates from the phone
 
-The speedo takes one signed file from the phone app over BLE, updates the three gauges over CAN, and then updates itself. How to make the file, and what happens during an update, is in the gauge repo's README (`Ultimate_Gauge_Screens`, "Updates from the phone"). **Not tried on hardware yet.**
+The speedo takes one signed file from the phone app over BLE, updates the three gauges over CAN, and then updates itself. How to make the file, and what happens during an update, is in the gauge repo's README (`Ultimate_Gauge_Screens`, "Updates from the phone").
 
 **Before the first build,** make the signing key. The build stops until this is done:
 
@@ -84,5 +84,5 @@ Set `DEBUG_STYLE_CYCLE` to 1 in `main/main.c` to cycle the styles every 5 s on t
 
 **Code:** `main.c` only calls the setters in `main/tach_ui/ui_style.h` (`ui_set_speed_mph`, `ui_set_rpm`, `ui_set_gear`, `ui_set_odo_tenths`). `ui_style.c` keeps the values and passes only the changed ones to the active style in `main/tach_ui/screens/style_*.c`. A style change deletes the old screen before building the new one. To add a style, add it to the enum and `UI_STYLE_NAMES` in `ui_style.h`, write a `style_*.c` with `build`, `update` and `reset`, list it in `s_styles[]` in `ui_style.c`, and add the file to `main/CMakeLists.txt`.
 
-The Antonio font (`main/tach_ui/fonts/ui_font_antonio_*.c`) is by Vernon Adams, under the SIL Open Font License 1.1 (`fonts/OFL-Antonio.txt`).
+The Antonio font (`main/tach_ui/fonts/ui_font_antonio_*.c`) is by Vernon Adams, and Saira Semi Condensed (`ui_font_terrain_*.c`) is by The Saira Project Authors. Both are under the SIL Open Font License 1.1 (`fonts/OFL-Antonio.txt` and `fonts/OFL-Saira.txt`).
 

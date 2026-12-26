@@ -2,7 +2,7 @@
 //
 // Styles, in cycle order. They match the Ultimate Gauge screens
 // (SomersetEV/Ultimate_Gauge_Screens, shared/GaugeStyle/src/gauge_style.h):
-//   0 Modern   the original look
+//   0 Modern   ring of chunky white RPM bars led by an orange one, Saira font
 //   1 Classic  black face, cream numerals, chrome bezel, needles
 //   2 LCARS    black, coloured pills and a segmented RPM band, Antonio font
 //
@@ -90,6 +90,16 @@ extern const ui_style_ops_t ui_style_classic;
 extern const ui_style_ops_t ui_style_lcars;
 
 // Palettes (same values as gauge_style.h)
+#define MD_FACE     0x0e100d
+#define MD_WHITE    0xeef0ea
+#define MD_GREY     0xa3a99c
+#define MD_OFF      0x2a2e28   // unlit bar
+#define MD_RULE     0x3a3f36
+#define MD_ORANGE   0xff7a1f
+#define MD_RED      0xff4b3a
+#define MD_BLOCK    0x1d201b   // unlit gear block
+#define MD_DIMTXT   0x7c8375
+
 #define CL_FACE     0x11110f
 #define CL_CREAM    0xefe6cf
 #define CL_ORANGE   0xe8742a
@@ -115,6 +125,14 @@ extern const ui_style_ops_t ui_style_lcars;
 LV_FONT_DECLARE(ui_font_antonio_36);
 LV_FONT_DECLARE(ui_font_antonio_60);
 LV_FONT_DECLARE(ui_font_antonio_200);
+
+// Saira Semi Condensed SemiBold (SIL OFL, fonts/OFL-Saira.txt). "-" is a true
+// minus sign. 30 px: capitals, digits, " -×". 40 px: capitals, digits, " -".
+// 48 px: digits, "RND", " .-". 250 px: digits, " -".
+LV_FONT_DECLARE(ui_font_terrain_30);
+LV_FONT_DECLARE(ui_font_terrain_40);
+LV_FONT_DECLARE(ui_font_terrain_48);
+LV_FONT_DECLARE(ui_font_terrain_250);
 
 // Drawing helpers shared by the styles (ui_style.c)
 lv_obj_t *us_box(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h,

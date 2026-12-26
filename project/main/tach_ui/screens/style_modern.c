@@ -1,179 +1,179 @@
-// LT230 Speedometer — Modern style (the original look)
-// Target: Waveshare ESP32-P4-WIFI6-Touch-LCD-3.4C   (800 x 800 circular display)
+// LT230 Speedometer — Modern style
+// Ring of 60 RPM bars, white with an orange leading bar, then red from
+// 9000 rpm. Big speed, R/N/D blocks and the odometer. Saira font.
 //
-// Layout (all coordinates are relative to screen centre 400,400):
-//
-//   • RPM arc    760 x 760  — bg rail #1a2a1a, active green→amber→red
-//   • Tick labels  0/2/4/6/8/10/12 (×1000 RPM) inside the arc (montserrat_28)
-//   • "RPM x 1000" descriptor label     dy = -260
-//   • Speed number (Gill Sans 150 px)   dy =  -75
-//   • "M P H" unit label                dy =  +30
-//   • Gear pill row  R N D              dy = +130
-//   • Odometer "ODO  0000.0  mi"        dy = +235
+// The ring is a single object that draws its own bars (LV_EVENT_DRAW_MAIN),
+// and an RPM change redraws only the bars that changed.
 
 #include "../ui.h"
+#include <math.h>
 #include <stdio.h>
 
-#define ARC_SWEEP_DEG 260   // RPM arc range, one unit per degree of sweep
-#define GEAR_OFF      0x1e2e1e
-#define GEAR_GREEN    0x28FF00
-#define GEAR_ORANGE   0xFF9800   // lv_palette_main(LV_PALETTE_ORANGE)
+#define CX         400
+#define CY         400
+#define BARS       60         // 200 rpm each
+#define BAR_RED    45         // bars from here on are 9000 rpm and over
+#define BAR_W      11
+#define R_OUT      388
+#define R_IN       322
+#define R_TIP      312        // the leading bar reaches further in
+#define R_NUM      282
+#define RING_A     130        // the ring runs from -130 to +130 degrees, 0 = top
 
-static lv_obj_t *s_arc, *s_mph, *s_odo;
-static lv_obj_t *s_gear[UI_GEAR_COUNT];
-static uint32_t  s_arc_color;
-static int32_t   s_gear_lit;
+typedef struct { lv_point_t out, in, tip; } bar_t;
 
-// Common style helper: transparent bg + border, no scroll
-static void make_transparent(lv_obj_t *obj) {
-    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_opa(obj, LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+static bar_t      s_bar[BARS];
+static uint32_t   s_bar_color[BARS];
+static int32_t    s_lit;               // bars lit; the last one is the leading bar
+static lv_obj_t  *s_ring, *s_mph;
+static lv_obj_t  *s_odo, *s_odo_unit;
+static lv_obj_t  *s_gear[UI_GEAR_COUNT], *s_gear_txt[UI_GEAR_COUNT];
+static int32_t    s_gear_lit;
+
+// Degrees from the top, clockwise. Floats, because the bars are not a whole
+// number of degrees apart.
+static lv_point_t ring_point(float deg, int32_t r) {
+    float a = deg * 3.14159265f / 180.0f;
+    lv_point_t p = { (lv_coord_t)lroundf(CX + r * sinf(a)), (lv_coord_t)lroundf(CY - r * cosf(a)) };
+    return p;
+}
+
+static uint32_t bar_color(int32_t i, int32_t lit) {
+    if (i >= lit)     return MD_OFF;
+    if (i >= BAR_RED) return MD_RED;
+    return i == lit - 1 ? MD_ORANGE : MD_WHITE;
+}
+
+// The bar's own area on the screen, with room for its width
+static void bar_area(int32_t i, lv_area_t *a) {
+    const lv_coord_t m = BAR_W / 2 + 2;
+    a->x1 = LV_MIN(s_bar[i].out.x, s_bar[i].tip.x) - m;
+    a->y1 = LV_MIN(s_bar[i].out.y, s_bar[i].tip.y) - m;
+    a->x2 = LV_MAX(s_bar[i].out.x, s_bar[i].tip.x) + m;
+    a->y2 = LV_MAX(s_bar[i].out.y, s_bar[i].tip.y) + m;
+}
+
+static void ring_draw(lv_event_t *e) {
+    lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+    const lv_area_t *clip = ctx->clip_area;
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.width = BAR_W;
+    for (int32_t i = 0; i < BARS; i++) {
+        lv_area_t a;
+        bar_area(i, &a);
+        if (a.x1 > clip->x2 || a.x2 < clip->x1 || a.y1 > clip->y2 || a.y2 < clip->y1) continue;
+        d.color = lv_color_hex(s_bar_color[i]);
+        lv_draw_line(ctx, &d, &s_bar[i].out, i == s_lit - 1 ? &s_bar[i].tip : &s_bar[i].in);
+    }
+}
+
+static void ring_set(int32_t lit) {
+    if (lit == s_lit) return;
+    int32_t old = s_lit;
+    s_lit = lit;
+    for (int32_t i = 0; i < BARS; i++) {
+        uint32_t c = bar_color(i, lit);
+        bool tip_changed = (i == lit - 1) != (i == old - 1);
+        if (c == s_bar_color[i] && !tip_changed) continue;
+        s_bar_color[i] = c;
+        lv_area_t a;
+        bar_area(i, &a);
+        lv_obj_invalidate_area(s_ring, &a);
+    }
+}
+
+// Label placed by its baseline and centred on x
+static lv_obj_t *text(lv_obj_t *p, lv_coord_t x, lv_coord_t baseline, lv_coord_t w,
+                      const lv_font_t *font, uint32_t color, const char *t) {
+    return us_label(p, x - w / 2, baseline - (font->line_height - font->base_line), w,
+                    LV_TEXT_ALIGN_CENTER, font, color, t);
+}
+
+static lv_coord_t text_width(const char *t, const lv_font_t *font) {
+    lv_point_t size;
+    lv_txt_get_size(&size, t, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return size.x;
 }
 
 static void build(lv_obj_t *scr)
 {
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0x0a0d0a), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(MD_FACE), LV_PART_MAIN);
 
-    // ── RPM ARC (outer ring) ─────────────────────────────────────────────
-    //   760 x 760, bg_angles(140, 40) = 260° sweep, gap at the bottom.
-    //   Range is in degrees (0-260), not RPM: the arc can only draw whole
-    //   degrees, so sub-degree RPM changes don't invalidate it.
-    s_arc = lv_arc_create(scr);
-    lv_obj_set_size(s_arc, 760, 760);
-    lv_obj_align(s_arc, LV_ALIGN_CENTER, 0, 0);
-    lv_arc_set_bg_angles(s_arc, 140, 40);
-    lv_arc_set_range(s_arc, 0, ARC_SWEEP_DEG);
-    lv_arc_set_value(s_arc, 0);
-    lv_obj_clear_flag(s_arc, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_arc_color(s_arc, lv_color_hex(0x1a2a1a), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_arc_width(s_arc, 22, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(s_arc, LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_opa(s_arc, LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_arc_color(s_arc, lv_color_hex(0x00cc44), LV_PART_INDICATOR | LV_STATE_DEFAULT);
-    lv_obj_set_style_arc_width(s_arc, 22, LV_PART_INDICATOR | LV_STATE_DEFAULT);
-    lv_obj_set_style_arc_rounded(s_arc, true, LV_PART_INDICATOR | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(s_arc, LV_OPA_TRANSP, LV_PART_INDICATOR | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(s_arc, LV_OPA_TRANSP, LV_PART_KNOB | LV_STATE_DEFAULT);
-    s_arc_color = 0x00cc44;
-
-    // ── TICK RPM LABELS (0 2 4 6 8 10 12 ×1000 RPM) at R = 315 px ────────
-    static const char   *spd_str[] = {"0","2","4","6","8","10","12"};
-    static const int16_t tick_dx[] = {-241, -314, -216,    0, +216, +314, +241};
-    static const int16_t tick_dy[] = { +202,  -18, -229, -315, -229,  -18, +202};
-    for (int i = 0; i < 7; i++) {
-        lv_obj_t *tl = lv_label_create(scr);
-        lv_label_set_text(tl, spd_str[i]);
-        lv_obj_set_style_text_color(tl, lv_color_hex(0x556655), LV_PART_MAIN | LV_STATE_DEFAULT);
-        lv_obj_set_style_text_font(tl, &lv_font_montserrat_28, LV_PART_MAIN | LV_STATE_DEFAULT);
-        lv_obj_align(tl, LV_ALIGN_CENTER, tick_dx[i], tick_dy[i]);
+    // RPM ring and its scale
+    for (int i = 0; i < BARS; i++) {
+        float deg = -RING_A + 2.0f * RING_A * (i + 0.5f) / BARS;
+        s_bar[i].out = ring_point(deg, R_OUT);
+        s_bar[i].in  = ring_point(deg, R_IN);
+        s_bar[i].tip = ring_point(deg, R_TIP);
+        s_bar_color[i] = MD_OFF;
     }
+    s_lit = 0;
+    s_ring = us_box(scr, 0, 0, 2 * CX, 2 * CY, 0, 0);
+    lv_obj_set_style_bg_opa(s_ring, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_add_event_cb(s_ring, ring_draw, LV_EVENT_DRAW_MAIN, NULL);
 
-    lv_obj_t *rpm_label = lv_label_create(scr);
-    lv_label_set_text(rpm_label, "RPM x 1000");
-    lv_obj_set_style_text_color(rpm_label, lv_color_hex(0x556655), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_font(rpm_label, &lv_font_montserrat_32, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_align(rpm_label, LV_ALIGN_CENTER, 0, -260);
+    static const char *num[] = {"0", "3", "6", "9", "12"};
+    for (int i = 0; i < 5; i++) {
+        lv_point_t p = ring_point(-RING_A + i * RING_A / 2.0f, R_NUM);
+        text(scr, p.x, p.y + 14, 70, &ui_font_terrain_40, MD_GREY, num[i]);
+    }
+    text(scr, 400, 214, 240, &ui_font_terrain_30, MD_GREY, "RPM \xC3\x97" "1000");
 
-    // ── SPEED NUMBER ─────────────────────────────────────────────────────
-    s_mph = lv_label_create(scr);
-    lv_label_set_text(s_mph, "0");
-    lv_obj_set_style_text_color(s_mph, lv_color_hex(0xffffff), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_font(s_mph, &ui_font_Montserrat_120, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_align(s_mph, LV_ALIGN_CENTER, 0, -75);
+    // Speed
+    s_mph = text(scr, 400, 446, 460, &ui_font_terrain_250, MD_WHITE, "");
+    text(scr, 400, 500, 160, &ui_font_terrain_40, MD_GREY, "MPH");
 
-    lv_obj_t *mph_unit = lv_label_create(scr);
-    lv_label_set_text(mph_unit, "M P H");
-    lv_obj_set_style_text_color(mph_unit, lv_color_hex(0x88aa88), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_font(mph_unit, &lv_font_montserrat_32, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_align(mph_unit, LV_ALIGN_CENTER, 0, +30);
-
-    // ── GEAR PILL ROW  R N D ─────────────────────────────────────────────
-    //   Active gear: N = orange, R/D = green. Inactive: very dark #1e2e1e.
-    lv_obj_t *gear_cont = lv_obj_create(scr);
-    lv_obj_set_size(gear_cont, 240, 70);
-    lv_obj_align(gear_cont, LV_ALIGN_CENTER, 0, +130);
-    lv_obj_set_style_bg_color(gear_cont, lv_color_hex(0x0d140d), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(gear_cont, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_color(gear_cont, lv_color_hex(0x1e2e1e), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_width(gear_cont, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_radius(gear_cont, 35, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_left(gear_cont, 14, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_right(gear_cont, 14, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_top(gear_cont, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_bottom(gear_cont, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_column(gear_cont, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_clear_flag(gear_cont, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_flex_flow(gear_cont, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(gear_cont, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-    static const char *gear_str[UI_GEAR_COUNT] = {"R","N","D"};
+    // Gear blocks
+    static const char *gear_str[UI_GEAR_COUNT] = {"R", "N", "D"};
     for (int i = 0; i < UI_GEAR_COUNT; i++) {
-        s_gear[i] = lv_label_create(gear_cont);
-        lv_label_set_text(s_gear[i], gear_str[i]);
-        lv_obj_set_style_text_font(s_gear[i], &ui_font_Montserrat_48, LV_PART_MAIN | LV_STATE_DEFAULT);
-        lv_obj_set_style_text_color(s_gear[i], lv_color_hex(GEAR_OFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_coord_t x = 400 + (i - 1) * 92;
+        s_gear[i]     = us_box(scr, x - 41, 540, 82, 70, MD_BLOCK, 8);
+        s_gear_txt[i] = text(scr, x, 592, 82, &ui_font_terrain_48, MD_DIMTXT, gear_str[i]);
     }
     s_gear_lit = -1;
 
-    // ── ODOMETER  "ODO  0000.0  mi" ──────────────────────────────────────
-    lv_obj_t *odo_row = lv_obj_create(scr);
-    lv_obj_set_size(odo_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_align(odo_row, LV_ALIGN_CENTER, 0, +235);
-    make_transparent(odo_row);
-    lv_obj_set_flex_flow(odo_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(odo_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(odo_row, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
-
-    lv_obj_t *odo_hdr = lv_label_create(odo_row);
-    lv_label_set_text(odo_hdr, "ODO");
-    lv_obj_set_style_text_color(odo_hdr, lv_color_hex(0x446644), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_font(odo_hdr, &lv_font_montserrat_14, LV_PART_MAIN | LV_STATE_DEFAULT);
-
-    s_odo = lv_label_create(odo_row);
-    lv_label_set_text(s_odo, "000000.0");
-    lv_obj_set_style_text_color(s_odo, lv_color_hex(0xaabbaa), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_font(s_odo, &ui_font_Montserrat_48, LV_PART_MAIN | LV_STATE_DEFAULT);
-
-    lv_obj_t *odo_mi = lv_label_create(odo_row);
-    lv_label_set_text(odo_mi, "mi");
-    lv_obj_set_style_text_color(odo_mi, lv_color_hex(0x446644), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_font(odo_mi, &lv_font_montserrat_14, LV_PART_MAIN | LV_STATE_DEFAULT);
+    // Odometer: number and unit, centred together in update()
+    us_box(scr, 262, 646, 276, 2, MD_RULE, 0);
+    s_odo      = text(scr, 400, 706, 10, &ui_font_terrain_48, MD_WHITE, "");
+    s_odo_unit = text(scr, 400, 706, 60, &ui_font_terrain_30, MD_GREY, "MI");
+    lv_obj_set_style_text_align(s_odo_unit, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
 }
 
 static void update(const ui_model_t *m, uint32_t dirty)
 {
     if (dirty & UI_DIRTY_SPEED) {
-        // The 150 px font holds digits only, so no "--" here
-        lv_label_set_text_fmt(s_mph, "%d", (int)LV_MAX(m->mph, 0));
+        if (m->mph < 0) lv_label_set_text(s_mph, "--");
+        else            lv_label_set_text_fmt(s_mph, "%d", (int)m->mph);
     }
     if (dirty & UI_DIRTY_RPM) {
-        lv_arc_set_value(s_arc, (int16_t)us_map(m->rpm, 0, UI_RPM_MAX, ARC_SWEEP_DEG));
-        // green < 6000, amber < 9000, red >= 9000
-        uint32_t c = m->rpm < 6000 ? 0x00cc44 : (m->rpm < 9000 ? 0xffaa00 : 0xcc2222);
-        if (c != s_arc_color) {
-            s_arc_color = c;
-            lv_obj_set_style_arc_color(s_arc, lv_color_hex(c), LV_PART_INDICATOR | LV_STATE_DEFAULT);
-        }
+        ring_set((m->rpm * BARS + UI_RPM_MAX / 2) / UI_RPM_MAX);   // rounded
     }
     if ((dirty & UI_DIRTY_GEAR) && m->gear != s_gear_lit) {
         s_gear_lit = m->gear;
         for (int i = 0; i < UI_GEAR_COUNT; i++) {
-            uint32_t c = (i == m->gear) ? (i == UI_GEAR_N ? GEAR_ORANGE : GEAR_GREEN) : GEAR_OFF;
-            lv_obj_set_style_text_color(s_gear[i], lv_color_hex(c), LV_PART_MAIN);
+            bool on = (i == m->gear);
+            lv_obj_set_style_bg_color(s_gear[i], lv_color_hex(on ? MD_ORANGE : MD_BLOCK), LV_PART_MAIN);
+            lv_obj_set_style_text_color(s_gear_txt[i], lv_color_hex(on ? 0x14100c : MD_DIMTXT), LV_PART_MAIN);
         }
     }
     if (dirty & UI_DIRTY_ODO) {
+        const lv_coord_t gap = 8;
         char buf[16];
         us_format_odo(buf, sizeof(buf), m->odo_tenths);
+        lv_coord_t w = text_width(buf, &ui_font_terrain_48);
+        lv_coord_t x = 400 - (w + gap + text_width("MI", &ui_font_terrain_30)) / 2;
+        lv_obj_set_x(s_odo, x);
+        lv_obj_set_width(s_odo, w + 2);   // + 2 so that it never wraps
+        lv_obj_set_x(s_odo_unit, x + w + gap);
         lv_label_set_text(s_odo, buf);
     }
 }
 
 static void reset(void)
 {
-    s_arc = s_mph = s_odo = NULL;
-    for (int i = 0; i < UI_GEAR_COUNT; i++) s_gear[i] = NULL;
+    s_ring = s_mph = s_odo = s_odo_unit = NULL;
+    for (int i = 0; i < UI_GEAR_COUNT; i++) s_gear[i] = s_gear_txt[i] = NULL;
 }
 
 const ui_style_ops_t ui_style_modern = { build, update, reset };

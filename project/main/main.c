@@ -24,7 +24,7 @@
 // This screen and its firmware version, for updates from the phone (update/update.h).
 // Raise the version for every release. The format is fixed: tools read it from
 // the finished firmware.
-#define FW_MARKER "SEVFW:SPEEDO:1.0.3"
+#define FW_MARKER "SEVFW:SPEEDO:1.0.4"
 
 //-----Pin Assignment---------//
 
