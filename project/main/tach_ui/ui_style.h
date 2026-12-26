@@ -68,15 +68,20 @@ void ui_set_rpm(int32_t rpm);             // 0 .. UI_RPM_MAX
 void ui_set_gear(int32_t idx);            // UI_GEAR_R / _N / _D
 void ui_set_odo_tenths(int32_t tenths);   // odometer in 0.1 mile
 
+// The immobiliser, shown in place of the speed while the car is locked
+enum { UI_LOCK_NONE = 0, UI_LOCK_WAITING, UI_LOCK_BENCH, UI_LOCK_NEUTRAL, UI_LOCK_APP, UI_LOCK_APP_BENCH };
+void ui_set_lock(int32_t lock);
+
 // ── Private to the styles ────────────────────────────────────────────────
 typedef struct {
-    int32_t mph, rpm, gear, odo_tenths;
+    int32_t mph, rpm, gear, odo_tenths, lock;
 } ui_model_t;
 
 #define UI_DIRTY_SPEED (1u << 0)
 #define UI_DIRTY_RPM   (1u << 1)
 #define UI_DIRTY_GEAR  (1u << 2)
 #define UI_DIRTY_ODO   (1u << 3)
+#define UI_DIRTY_LOCK  (1u << 4)
 #define UI_DIRTY_ALL   0xFFFFFFFFu
 
 typedef struct {
@@ -128,10 +133,11 @@ LV_FONT_DECLARE(ui_font_antonio_200);
 
 // Saira Semi Condensed SemiBold (SIL OFL, fonts/OFL-Saira.txt). "-" is a true
 // minus sign. 30 px: capitals, digits, " -×". 40 px: capitals, digits, " -".
-// 48 px: digits, "RND", " .-". 250 px: digits, " -".
+// 48 px: digits, "RND", " .-". 84 px: only the letters of "LOCKED". 250 px: digits, " -".
 LV_FONT_DECLARE(ui_font_terrain_30);
 LV_FONT_DECLARE(ui_font_terrain_40);
 LV_FONT_DECLARE(ui_font_terrain_48);
+LV_FONT_DECLARE(ui_font_terrain_84);
 LV_FONT_DECLARE(ui_font_terrain_250);
 
 // Drawing helpers shared by the styles (ui_style.c)
@@ -144,6 +150,14 @@ lv_obj_t *us_arc_band(lv_obj_t *parent, lv_coord_t cx, lv_coord_t cy, lv_coord_t
 int32_t   us_map(int32_t value, int32_t min, int32_t max, int32_t span);
 void      us_polar(int32_t cx, int32_t cy, int32_t r, int32_t deg, int32_t *x, int32_t *y);
 void      us_format_odo(char *buf, size_t len, int32_t tenths);   // "0000.0", as before
+
+// Invisible, full size: holds what is shown or hidden together. Starts hidden.
+lv_obj_t *us_group(lv_obj_t *parent);
+void      us_show(lv_obj_t *o, bool show);
+// Closed padlock, w wide and as high. hole is the colour behind it.
+void      us_padlock(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w,
+                     uint32_t color, uint32_t hole);
+const char *us_lock_text(int32_t lock);     // two lines, in capitals
 
 // Needle: cream shaft with an orange tip and a pivot cap. Redraws only the
 // needle's own area, and only when the angle changes by a whole degree.

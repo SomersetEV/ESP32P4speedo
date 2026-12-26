@@ -25,7 +25,8 @@ typedef struct { lv_point_t out, in, tip; } bar_t;
 static bar_t      s_bar[BARS];
 static uint32_t   s_bar_color[BARS];
 static int32_t    s_lit;               // bars lit; the last one is the leading bar
-static lv_obj_t  *s_ring, *s_mph;
+static lv_obj_t  *s_ring, *s_mph, *s_unit;
+static lv_obj_t  *s_lock, *s_lock_txt;
 static lv_obj_t  *s_odo, *s_odo_unit;
 static lv_obj_t  *s_gear[UI_GEAR_COUNT], *s_gear_txt[UI_GEAR_COUNT];
 static int32_t    s_gear_lit;
@@ -122,7 +123,14 @@ static void build(lv_obj_t *scr)
 
     // Speed
     s_mph = text(scr, 400, 446, 460, &ui_font_terrain_250, MD_WHITE, "");
-    text(scr, 400, 500, 160, &ui_font_terrain_40, MD_GREY, "MPH");
+    s_unit = text(scr, 400, 500, 160, &ui_font_terrain_40, MD_GREY, "MPH");
+
+    // In their place while the immobiliser is locked
+    s_lock = us_group(scr);
+    us_padlock(s_lock, 345, 246, 110, MD_ORANGE, MD_FACE);
+    text(s_lock, 400, 440, 460, &ui_font_terrain_84, MD_WHITE, "LOCKED");
+    s_lock_txt = text(s_lock, 400, 484, 460, &ui_font_terrain_30, MD_GREY, "");
+    lv_obj_set_style_text_line_space(s_lock_txt, 6, LV_PART_MAIN);
 
     // Gear blocks
     static const char *gear_str[UI_GEAR_COUNT] = {"R", "N", "D"};
@@ -168,11 +176,18 @@ static void update(const ui_model_t *m, uint32_t dirty)
         lv_obj_set_x(s_odo_unit, x + w + gap);
         lv_label_set_text(s_odo, buf);
     }
+    if (dirty & UI_DIRTY_LOCK) {
+        bool locked = m->lock != UI_LOCK_NONE;
+        us_show(s_lock, locked);
+        us_show(s_mph, !locked);
+        us_show(s_unit, !locked);
+        if (locked) lv_label_set_text(s_lock_txt, us_lock_text(m->lock));
+    }
 }
 
 static void reset(void)
 {
-    s_ring = s_mph = s_odo = s_odo_unit = NULL;
+    s_ring = s_mph = s_unit = s_lock = s_lock_txt = s_odo = s_odo_unit = NULL;
     for (int i = 0; i < UI_GEAR_COUNT; i++) s_gear[i] = s_gear_txt[i] = NULL;
 }
 

@@ -14,6 +14,7 @@
 #include "services/gatt/ble_svc_gatt.h"
 #include "hosted_os_abstraction.h"
 #include "update/ble_update.h"
+#include "vehicle/ble_vehicle.h"
 
 static const char *TAG = "BLE";
 
@@ -135,7 +136,7 @@ static const struct ble_gatt_svc_def s_services[] = {
 };
 
 //-------------ADVERTISING AND CONNECTIONS-------------//
-enum { WAKE_STYLE = 1, WAKE_UPDATE = 2 };
+enum { WAKE_STYLE = 1, WAKE_UPDATE = 2, WAKE_VEHICLE = 4 };
 
 static void wake_task(uint32_t what) {
     TaskHandle_t task = s_task;
@@ -156,6 +157,7 @@ static void advertise(void) {
 
 static int on_gap_event(struct ble_gap_event *event, void *arg) {
     ble_update_gap_event(event);
+    ble_vehicle_gap_event(event);
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         ESP_LOGI(TAG, "connect: status %d", event->connect.status);
@@ -167,7 +169,7 @@ static int on_gap_event(struct ble_gap_event *event, void *arg) {
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
         // Send the style at once, in case it changed after the phone read it.
-        if (event->subscribe.cur_notify) wake_task(WAKE_STYLE | WAKE_UPDATE);
+        if (event->subscribe.cur_notify) wake_task(WAKE_STYLE | WAKE_UPDATE | WAKE_VEHICLE);
         break;
     default:
         break;
@@ -228,6 +230,8 @@ static esp_err_t service_start(void) {
     if (rc == 0) rc = ble_gatts_add_svcs(s_services);
     if (rc == 0) rc = ble_gatts_count_cfg(ble_update_services());
     if (rc == 0) rc = ble_gatts_add_svcs(ble_update_services());
+    if (rc == 0) rc = ble_gatts_count_cfg(ble_vehicle_services());
+    if (rc == 0) rc = ble_gatts_add_svcs(ble_vehicle_services());
     if (rc != 0) {
         ESP_LOGE(TAG, "GATT service rejected: %d", rc);
         return ESP_FAIL;
@@ -253,6 +257,7 @@ static void ble_task(void *arg) {
         xTaskNotifyWait(0, UINT32_MAX, &what, portMAX_DELAY);
         if (what & WAKE_STYLE)  ble_gatts_chr_updated(s_style_handle);   // subscribed phones only
         if (what & WAKE_UPDATE) ble_update_notify();
+        if (what & WAKE_VEHICLE) ble_vehicle_notify();
     }
 }
 
@@ -276,5 +281,7 @@ void ble_style_set_current(uint8_t style) {
 }
 
 void ble_style_notify_update(void) { wake_task(WAKE_UPDATE); }
+
+void ble_style_notify_vehicle(void) { wake_task(WAKE_VEHICLE); }
 
 bool ble_style_running(void) { return s_running; }

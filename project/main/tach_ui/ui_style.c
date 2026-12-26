@@ -5,7 +5,7 @@
 #include "ui_style.h"
 #include <stdio.h>
 
-static ui_model_t s_model = { 0, 0, UI_GEAR_N, 0 };
+static ui_model_t s_model = { 0, 0, UI_GEAR_N, 0, UI_LOCK_NONE };
 
 static const ui_style_ops_t *const s_styles[UI_STYLE_COUNT] = {
     &ui_style_modern, &ui_style_classic, &ui_style_lcars,
@@ -62,6 +62,8 @@ void ui_set_rpm(int32_t rpm)           { set_field(&s_model.rpm, LV_CLAMP(0, rpm
 void ui_set_gear(int32_t idx)          { set_field(&s_model.gear, idx, UI_DIRTY_GEAR); }
 void ui_set_odo_tenths(int32_t tenths) { set_field(&s_model.odo_tenths, tenths, UI_DIRTY_ODO); }
 
+void ui_set_lock(int32_t lock)          { set_field(&s_model.lock, lock, UI_DIRTY_LOCK); }
+
 // ── Helpers ──────────────────────────────────────────────────────────────
 
 lv_obj_t *us_box(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h,
@@ -102,6 +104,40 @@ lv_obj_t *us_arc_band(lv_obj_t *parent, lv_coord_t cx, lv_coord_t cy, lv_coord_t
     lv_obj_set_style_arc_color(a, lv_color_hex(color), LV_PART_MAIN);
     lv_obj_set_style_arc_opa(a, LV_OPA_COVER, LV_PART_MAIN);
     return a;
+}
+
+lv_obj_t *us_group(lv_obj_t *parent) {
+    lv_obj_t *o = us_box(parent, 0, 0, 800, 800, 0, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    return o;
+}
+
+void us_show(lv_obj_t *o, bool show) {
+    if (show) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+    else      lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+void us_padlock(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w,
+                uint32_t color, uint32_t hole) {
+    lv_coord_t cx = x + w / 2, body = y + w * 42 / 100, r = w * 34 / 100, t = LV_MAX(w * 13 / 100, 3);
+    us_arc_band(parent, cx, y + r, r, t, 180, 360, color);
+    us_box(parent, cx - r, y + r, t, body - y - r + 2, color, 0);
+    us_box(parent, cx + r - t, y + r, t, body - y - r + 2, color, 0);
+    us_box(parent, x, body, w, y + w - body, color, w / 10);
+    lv_coord_t k = w * 9 / 100, ky = body + w * 22 / 100;
+    us_box(parent, cx - k, ky - k, 2 * k, 2 * k, hole, LV_RADIUS_CIRCLE);
+    us_box(parent, cx - k / 2, ky, k, w * 20 / 100, hole, 0);
+}
+
+const char *us_lock_text(int32_t lock) {
+    switch (lock) {
+        case UI_LOCK_BENCH:     return "WAITING FOR PHONE\nBENCH TEST";
+        case UI_LOCK_NEUTRAL:   return "SELECT NEUTRAL\nOR LIFT OFF PEDAL";
+        case UI_LOCK_APP:       return "UNLOCK IN THE APP\n ";
+        case UI_LOCK_APP_BENCH: return "UNLOCK IN THE APP\nBENCH TEST";
+        default:                return "WAITING FOR PHONE\n ";
+    }
 }
 
 int32_t us_map(int32_t value, int32_t min, int32_t max, int32_t span) {

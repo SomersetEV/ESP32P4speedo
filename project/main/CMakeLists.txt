@@ -2,6 +2,11 @@ idf_component_register(
     SRCS 
         "main.c"
         "ble_style.c"
+        "vehicle/vehicle.c"
+        "vehicle/zombie.c"
+        "vehicle/immobiliser.c"
+        "vehicle/live.c"
+        "vehicle/ble_vehicle.c"
         "update/update.c"
         "update/update_bundle.c"
         "update/ble_update.c"
@@ -18,6 +23,7 @@ idf_component_register(
         "tach_ui/fonts/ui_font_terrain_30.c"
         "tach_ui/fonts/ui_font_terrain_40.c"
         "tach_ui/fonts/ui_font_terrain_48.c"
+        "tach_ui/fonts/ui_font_terrain_84.c"
         "tach_ui/fonts/ui_font_terrain_250.c"
         "tach_ui/images/ui_img_1656279599.c"
         "tach_ui/fonts/ui_font_DotoLarge.c"
@@ -25,7 +31,7 @@ idf_component_register(
         "tach_ui/fonts/school_bell_48.c"
         "tach_ui/fonts/ui_font_Montserrat_120.c"
         "tach_ui/fonts/ui_font_Montserrat_48.c"
-        "tach_ui/images/ui_img_sti_logo_png.c"
+        "tach_ui/images/ui_img_somerset_ev.c"
         "tach_ui/boot/boot_screen.c"
         "odometer/odometer.c"
 

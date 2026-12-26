@@ -18,7 +18,8 @@
 #define ODO_DIGITS  7     // 6 whole miles + tenths
 
 static us_needle_t s_spd_needle, s_rev_needle;
-static lv_obj_t   *s_mph;
+static lv_obj_t   *s_mph, *s_win, *s_unit;
+static lv_obj_t   *s_lock, *s_lock_txt;
 static lv_obj_t   *s_lamp[UI_GEAR_COUNT], *s_lamp_txt[UI_GEAR_COUNT];
 static lv_obj_t   *s_odo_digit[ODO_DIGITS];
 static char        s_odo_shown[ODO_DIGITS];
@@ -73,7 +74,7 @@ static void build(lv_obj_t *scr)
     us_needle_create(&s_spd_needle, scr, CX, CY, 325, 9, 22, SPD_A0, SPD_SWEEP, 0, SPD_MAX);
 
     // Digital mph window, over the needle so the number is always readable
-    lv_obj_t *win = us_box(scr, 315, 440, 170, 70, 0x000000, 6);
+    lv_obj_t *win = s_win = us_box(scr, 315, 440, 170, 70, 0x000000, 6);
     lv_obj_set_style_border_width(win, 3, LV_PART_MAIN);
     lv_obj_set_style_border_color(win, lv_color_hex(CL_CREAM), LV_PART_MAIN);
     lv_obj_set_style_border_opa(win, LV_OPA_COVER, LV_PART_MAIN);
@@ -81,6 +82,17 @@ static void build(lv_obj_t *scr)
     lv_obj_align(s_mph, LV_ALIGN_CENTER, 0, 0);
     t = us_label(scr, 0, 516, 800, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_16, CL_CREAM, "MPH");
     lv_obj_set_style_text_letter_space(t, 3, LV_PART_MAIN);
+    s_unit = t;
+
+    // In its place while the immobiliser is locked: an enamel warning plate
+    s_lock = us_group(scr);
+    lv_obj_t *plate = us_box(s_lock, 236, 428, 328, 120, CL_RED, 10);
+    lv_obj_set_style_border_width(plate, 3, LV_PART_MAIN);
+    lv_obj_set_style_border_color(plate, lv_color_hex(CL_CREAM), LV_PART_MAIN);
+    lv_obj_set_style_border_opa(plate, LV_OPA_COVER, LV_PART_MAIN);
+    us_padlock(s_lock, 266, 442, 40, CL_CREAM, CL_RED);
+    us_label(s_lock, 316, 438, 220, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_44, CL_CREAM, "LOCKED");
+    s_lock_txt = us_label(s_lock, 236, 493, 328, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_20, CL_CREAM, "");
 
     // Gear lamps
     static const char *gear_str[UI_GEAR_COUNT] = {"R", "N", "D"};
@@ -138,11 +150,18 @@ static void update(const ui_model_t *m, uint32_t dirty)
             lv_label_set_text(s_odo_digit[i], d);
         }
     }
+    if (dirty & UI_DIRTY_LOCK) {
+        bool locked = m->lock != UI_LOCK_NONE;
+        us_show(s_lock, locked);
+        us_show(s_win, !locked);
+        us_show(s_unit, !locked);
+        if (locked) lv_label_set_text(s_lock_txt, us_lock_text(m->lock));
+    }
 }
 
 static void reset(void)
 {
-    s_mph = NULL;
+    s_mph = s_win = s_unit = s_lock = s_lock_txt = NULL;
     for (int i = 0; i < UI_GEAR_COUNT; i++) s_lamp[i] = s_lamp_txt[i] = NULL;
     for (int i = 0; i < ODO_DIGITS; i++) s_odo_digit[i] = NULL;
 }

@@ -3,6 +3,8 @@
 #include "nvs.h"
 #include "esp_log.h"
 #include "esp_crc.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include <string.h>
 
 #define ODO_NAMESPACE   "odometer"
@@ -25,6 +27,10 @@ static uint64_t total_meters = 0;   // compiled default
 static uint64_t last_saved_meters = 0;
 static uint32_t current_version = 0;
 static bool use_slot_a = true;
+
+// The total is 64 bits, which this chip reads and writes in two halves.
+static portMUX_TYPE total_mux = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t save_lock;     // several tasks save
 
 /* ===============================
    CRC Helper
@@ -49,6 +55,9 @@ static bool record_valid(odo_record_t *rec)
 
 void odometer_init(void)
 {
+    save_lock = xSemaphoreCreateMutex();
+    configASSERT(save_lock);
+
     esp_err_t err = nvs_flash_init();
 
     if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
@@ -112,18 +121,20 @@ void odometer_init(void)
 
 void odometer_add_meters(uint32_t meters)
 {
+    taskENTER_CRITICAL(&total_mux);
     total_meters += meters;
+    taskEXIT_CRITICAL(&total_mux);
 }
 
 /* ===============================
    INTERNAL SAVE
    =============================== */
 
-static void save_record(void)
+static bool save_locked(void)
 {
-    odo_record_t rec;
+    odo_record_t rec = {0};
 
-    rec.meters = total_meters;
+    rec.meters = odometer_get_meters();
     rec.version = current_version + 1;
     rec.crc = calculate_crc(&rec);
 
@@ -137,15 +148,24 @@ static void save_record(void)
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Save to %s failed: %s", key, esp_err_to_name(err));
-        return;
+        return false;
     }
 
     current_version = rec.version;
     use_slot_a = !use_slot_a;
-    last_saved_meters = total_meters;
+    last_saved_meters = rec.meters;
 
     ESP_LOGI(TAG, "Saved %llu meters (v%u) to %s",
-             total_meters, rec.version, key);
+             rec.meters, rec.version, key);
+    return true;
+}
+
+static bool save_record(void)
+{
+    xSemaphoreTake(save_lock, portMAX_DELAY);
+    bool saved = save_locked();
+    xSemaphoreGive(save_lock);
+    return saved;
 }
 
 /* ===============================
@@ -154,7 +174,7 @@ static void save_record(void)
 
 void odometer_periodic_save(void)
 {
-    if ((total_meters - last_saved_meters) >= SAVE_INTERVAL_M)
+    if ((odometer_get_meters() - last_saved_meters) >= SAVE_INTERVAL_M)
     {
         save_record();
     }
@@ -167,6 +187,20 @@ void odometer_periodic_save(void)
 void odometer_force_save(void)
 {
     save_record();
+}
+
+/* ===============================
+   SET
+   =============================== */
+
+bool odometer_set_meters(uint64_t meters)
+{
+    taskENTER_CRITICAL(&total_mux);
+    total_meters = meters;
+    taskEXIT_CRITICAL(&total_mux);
+    // Both copies, so that losing one can't bring the old distance back.
+    bool saved = save_record();
+    return save_record() && saved;
 }
 
 /* ===============================
@@ -187,10 +221,13 @@ void odometer_reset(void)
 
 uint64_t odometer_get_meters(void)
 {
-    return total_meters;
+    taskENTER_CRITICAL(&total_mux);
+    uint64_t meters = total_meters;
+    taskEXIT_CRITICAL(&total_mux);
+    return meters;
 }
 
 double odometer_get_miles(void)
 {
-    return (double)total_meters / 1609.344;
+    return (double)odometer_get_meters() / 1609.344;
 }

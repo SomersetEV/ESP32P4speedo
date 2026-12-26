@@ -23,7 +23,8 @@ typedef struct { lv_obj_t *arc; int32_t from, to; } band_t;
 
 static band_t     s_band[3];
 static lv_point_t s_spoke_pts[SEGS - 1][2];
-static lv_obj_t  *s_mph, *s_odo;
+static lv_obj_t  *s_mph, *s_odo, *s_unit, *s_unit_txt;
+static lv_obj_t  *s_lock, *s_lock_txt;
 static lv_obj_t  *s_gear[UI_GEAR_COUNT], *s_gear_txt[UI_GEAR_COUNT];
 static int32_t    s_gear_lit;
 
@@ -83,8 +84,17 @@ static void build(lv_obj_t *scr)
 
     // Speed and MPH pill
     s_mph = us_label(scr, 0, 252, 800, LV_TEXT_ALIGN_CENTER, &ui_font_antonio_200, LC_PEACH, "");
-    pill(scr, 340, 440, 120, 44, LC_LILAC, true, true);
-    us_label(scr, 340, 443, 120, LV_TEXT_ALIGN_CENTER, &ui_font_antonio_36, 0x000000, "MPH");
+    s_unit = pill(scr, 340, 440, 120, 44, LC_LILAC, true, true);
+    s_unit_txt = us_label(scr, 340, 443, 120, LV_TEXT_ALIGN_CENTER, &ui_font_antonio_36, 0x000000, "MPH");
+
+    // In their place while the immobiliser is locked: a red alert bar
+    s_lock = us_group(scr);
+    pill(s_lock, 190, 274, 104, 92, LC_RED, true, false);
+    us_box(s_lock, 302, 274, 196, 92, LC_RED, 0);
+    pill(s_lock, 506, 274, 104, 92, LC_RED, false, true);
+    us_padlock(s_lock, 222, 294, 52, 0x000000, LC_RED);
+    us_label(s_lock, 302, 288, 196, LV_TEXT_ALIGN_CENTER, &ui_font_antonio_60, 0x000000, "LOCKED");
+    s_lock_txt = us_label(s_lock, 0, 392, 800, LV_TEXT_ALIGN_CENTER, &ui_font_antonio_36, LC_PEACH, "");
 
     // Gear pills
     static const char *gear_str[UI_GEAR_COUNT] = {"R", "N", "D"};
@@ -128,12 +138,20 @@ static void update(const ui_model_t *m, uint32_t dirty)
         us_format_odo(buf, sizeof(buf), m->odo_tenths);
         lv_label_set_text(s_odo, buf);
     }
+    if (dirty & UI_DIRTY_LOCK) {
+        bool locked = m->lock != UI_LOCK_NONE;
+        us_show(s_lock, locked);
+        us_show(s_mph, !locked);
+        us_show(s_unit, !locked);
+        us_show(s_unit_txt, !locked);
+        if (locked) lv_label_set_text(s_lock_txt, us_lock_text(m->lock));
+    }
 }
 
 static void reset(void)
 {
     for (int i = 0; i < 3; i++) s_band[i].arc = NULL;
-    s_mph = s_odo = NULL;
+    s_mph = s_odo = s_unit = s_unit_txt = s_lock = s_lock_txt = NULL;
     for (int i = 0; i < UI_GEAR_COUNT; i++) s_gear[i] = s_gear_txt[i] = NULL;
 }
 

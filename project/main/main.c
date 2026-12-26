@@ -20,11 +20,12 @@
 #include "odometer/odometer.h"
 #include "ble_style.h"
 #include "update/update.h"
+#include "vehicle/vehicle.h"
 
 // This screen and its firmware version, for updates from the phone (update/update.h).
 // Raise the version for every release. The format is fixed: tools read it from
 // the finished firmware.
-#define FW_MARKER "SEVFW:SPEEDO:1.0.4"
+#define FW_MARKER "SEVFW:SPEEDO:1.0.10"
 
 //-----Pin Assignment---------//
 
@@ -184,6 +185,8 @@ static uint32_t ms_now(void) {
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+static volatile uint8_t g_brightness = BL_NORMAL;     // what it is set to now, for the phone
+
 // Only touches the LEDC (and the BSP's log line) when the level actually changes.
 // Called every can_task pass, so the timeouts below take effect on their own.
 static void update_backlight(void) {
@@ -195,6 +198,7 @@ static void update_backlight(void) {
     if (level != last_level) {
         bsp_display_brightness_set(level);
         last_level = level;
+        g_brightness = (uint8_t)level;
     }
 }
 
@@ -277,6 +281,9 @@ void can_task(void *arg) {
             continue;
         if (update_can_frame(&msg))     // a gauge's answer about a firmware update
             continue;
+        if (vehicle_can_frame(&msg))    // the ZombieVerter's answer about a setting
+            continue;
+        vehicle_watch_frame(&msg);
 
         // ── Motor RPM (Zombie "speed", int16 little-endian) ──────────────
         if (msg.identifier == ZOMBIE_RPM_CAN_ID &&
@@ -394,23 +401,32 @@ static bool recent(const volatile uint32_t *stamp, uint32_t timeout) {
     return ms_now() - at <= timeout;
 }
 
-static bool unsafe_to_update(void) {
+static bool vehicle_moving(void) {
     bool moving  = g_can_speed_mph > UPDATE_STILL_MPH && recent(&g_can_speed_ms, SPEED_TIMEOUT_MS);
     bool turning = g_can_rpm > UPDATE_STILL_RPM && recent(&g_can_rpm_ms, RPM_TIMEOUT_MS);
-    bool in_gear = g_gear_seen && g_can_gear_idx != UI_GEAR_N && recent(&g_can_gear_ms, GEAR_TIMEOUT_MS);
-    bool chg     = g_charging && recent(&g_charging_ms, CHARGE_TIMEOUT_MS);
-    return moving || turning || in_gear || chg;
+    return moving || turning;
+}
+
+static uint8_t screen_brightness(void) { return g_brightness; }
+
+static bool vehicle_in_gear(void) {
+    return g_gear_seen && g_can_gear_idx != UI_GEAR_N && recent(&g_can_gear_ms, GEAR_TIMEOUT_MS);
+}
+
+static bool unsafe_to_update(void) {
+    bool chg = g_charging && recent(&g_charging_ms, CHARGE_TIMEOUT_MS);
+    return vehicle_moving() || vehicle_in_gear() || chg;
 }
 
 static bool screen_running(void) { return g_ui_ready; }
 
-// Messages over the gauge. Runs in gauge_timer, so it holds the LVGL lock.
+// Messages over the gauge: updates, and the code for the phone. Runs in gauge_timer, so it holds the LVGL lock.
 static void show_update(void) {
     static lv_obj_t *cover, *label, *bar;
     char text[64];
     int  percent;
     if (!g_ui_ready) return;
-    if (!update_view(text, sizeof(text), &percent)) {
+    if (!update_view(text, sizeof(text), &percent) && !vehicle_view(text, sizeof(text))) {
         if (cover) lv_obj_del(cover);
         cover = NULL;
         return;
@@ -442,17 +458,23 @@ static void show_update(void) {
 
 // ── Startup sweep ─────────────────────────────────────────────────────────
 // Called by ui.c once the boot screen transition fires.
-// gauge_timer runs the sweep for STARTUP_TICKS × 10 ms, then hands off to live data.
+// gauge_timer runs the sweep, then hands off to live data. It goes by the
+// clock, not by timer calls: those wait for the screen to redraw, which would
+// stretch the sweep. The gauge screens sweep at the same time with the same
+// times (GS_SWEEP_*_MS in their gs_style_input.h): keep in step.
 
-#define STARTUP_TICKS 300   // 300 × 10 ms = 3 s  (1.5 s up, 1.5 s down)
+#define SWEEP_UP_MS   1500
+#define SWEEP_DOWN_MS 1500
 
-static bool g_startup_active = false;
-static int  g_startup_tick   = 0;
+static bool     g_startup_active = false;
+static bool     g_startup_peaked = false;   // the top of the sweep has been shown
+static uint32_t g_startup_ms     = 0;       // when the sweep began
 
 void startup_sweep_begin(void)
 {
     g_startup_active = true;
-    g_startup_tick   = 0;
+    g_startup_peaked = false;
+    g_startup_ms     = ms_now();
     g_ui_ready       = true;   // boot screen gone: style changes may apply now
 }
 
@@ -469,9 +491,21 @@ void gauge_timer(lv_timer_t * t) {
 
     // ── Startup sweep ─────────────────────────────────────────────────────
     if (g_startup_active) {
-        g_startup_tick++;
-        float frac     = (float)g_startup_tick / (float)STARTUP_TICKS; // 0→1
-        float progress = (frac <= 0.5f) ? (frac * 2.0f) : (2.0f - frac * 2.0f); // 0→1→0
+        uint32_t elapsed = ms_now() - g_startup_ms;
+        if (elapsed >= SWEEP_UP_MS + SWEEP_DOWN_MS) {
+            g_startup_active = false;   // live data takes over next tick
+            ui_set_rpm(0);
+            ui_set_speed_mph(0);
+            return;
+        }
+        if (elapsed >= SWEEP_UP_MS && !g_startup_peaked) {
+            g_startup_peaked = true;
+            elapsed = SWEEP_UP_MS;      // always show full scale, even if a slow redraw skipped it
+        }
+        float frac     = (float)elapsed / (float)(SWEEP_UP_MS + SWEEP_DOWN_MS); // 0→1
+        float progress = (elapsed <= SWEEP_UP_MS)                               // 0→1→0
+            ? (float)elapsed / (float)SWEEP_UP_MS
+            : 1.0f - (float)(elapsed - SWEEP_UP_MS) / (float)SWEEP_DOWN_MS;
 
         ui_set_rpm((int32_t)(progress * (float)UI_RPM_MAX));
         ui_set_speed_mph((int32_t)(progress * 60.0f));
@@ -479,12 +513,6 @@ void gauge_timer(lv_timer_t * t) {
         int stage = (int)(frac * SWEEP_GEAR_STAGES);
         if (stage > SWEEP_GEAR_STAGES - 1) stage = SWEEP_GEAR_STAGES - 1;
         ui_set_gear(sweep_gear_seq[stage]);
-
-        if (g_startup_tick >= STARTUP_TICKS) {
-            g_startup_active = false;   // live data takes over next tick
-            ui_set_rpm(0);
-            ui_set_speed_mph(0);
-        }
         return;
     }
 
@@ -508,6 +536,14 @@ void gauge_timer(lv_timer_t * t) {
         active_idx = UI_GEAR_N;
     }
     ui_set_gear(active_idx);
+
+    // Only now, so that the startup sweep isn't covered. The car is locked long before.
+    static const uint8_t lock_view[] = {
+        [VEHICLE_UNLOCKED] = UI_LOCK_NONE,       [VEHICLE_LOCKED]    = UI_LOCK_WAITING,
+        [VEHICLE_LOCKED_BENCH] = UI_LOCK_BENCH,  [VEHICLE_UNLOCKING] = UI_LOCK_NEUTRAL,
+        [VEHICLE_HELD]     = UI_LOCK_APP,        [VEHICLE_HELD_BENCH] = UI_LOCK_APP_BENCH,
+    };
+    ui_set_lock(lock_view[vehicle_lock()]);
 }
 
 //------------------------------------------------------------------------//
@@ -596,6 +632,12 @@ void app_main(void) {
         .ble_running    = ble_style_running,
         .notify_phone   = ble_style_notify_update,
         .before_restart = odometer_force_save,
+    });
+    vehicle_start(&(vehicle_hooks_t) {
+        .moving       = vehicle_moving,
+        .in_gear      = vehicle_in_gear,
+        .brightness   = screen_brightness,
+        .notify_phone = ble_style_notify_vehicle,
     });
     ble_style_start(UI_STYLE_COUNT, UI_STYLE_NAMES, style);   // last: the gauge works without it
 }

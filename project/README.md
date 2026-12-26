@@ -36,7 +36,7 @@ The speedo is in charge of the style on all four screens. It takes it from a pho
 | Style | `a7250002-cdb1-4f0a-9045-3b413411711a` | read, write, notify | 1 byte, style number from 0. Out-of-range numbers are rejected. |
 | Style names | `a7250003-cdb1-4f0a-9045-3b413411711a` | read | Names separated by `\n`, in number order |
 
-One phone can connect at a time. There is no pairing code, so anyone in range could change the style, which is all this service can do. The update service below accepts only signed files.
+One phone can connect at a time. There is no pairing code, so anyone in range could change the style, which is all this service can do. The update service below accepts only signed files. The vehicle service takes changes from anyone in range too, unless the immobiliser is on.
 
 **The radio** is the board's ESP32-C6, reached over SDIO through `esp_hosted` (GPIO 14–19, reset on 54), so don't use those pins for CAN. If the C6 is missing or stops responding, BLE is off until the next power-up and the rest of the speedo carries on. `main/ble_style.c` does this by replacing some `esp_hosted` functions that would restart the P4, so `esp_hosted` is pinned to 2.0.17: check those hooks before upgrading it.
 
@@ -77,6 +77,33 @@ To put it back, use `write_flash 0x9000 odometer_backup.bin`.
 The exact bytes are in `main/update/ble_update.h` and `update.h`.
 
 **Code,** all in `main/update/`: `update.c` runs the update, `update_bundle.c` checks the file (desktop test in `test_bundle.c`), `ble_update.c` is the BLE service. `gu_protocol` and `gu_sender` are copies from the gauge repo's `shared/GaugeUpdate/src`: keep them identical. Raise the version in `FW_MARKER` in `main.c` for every release.
+
+## Odometer, ZombieVerter settings and immobiliser
+
+The phone app can set the odometer, change five ZombieVerter settings (`MotActive`, `Gear`, `potmax`, `regenmax`, `regenBrake`) and turn on an immobiliser. The speedo talks to the ZombieVerter by SDO: requests on `0x603`, answers on `0x583`. **The ZombieVerter answers only on its CAN1**, whatever its `CanMapCan` is set to, so the speedo has to be on that bus.
+
+- **Changes need the car parked.** The speedo asks the ZombieVerter for the motor speed and direction first, and refuses unless it is stopped and in neutral or park. `potmax` must also be at least 100 above `potmin`, because at or below it a released pedal can read as throttle.
+- **Set is not saved.** A setting works at once but is lost when the ZombieVerter loses power, until the app's **Save** has it store everything in its flash.
+- **To offer another setting,** add its id to `ZOMBIE_SETTINGS` in `main/vehicle/zombie.h` and to the app's `vehicle_protocol.dart`.
+
+**The immobiliser** needs no change to the ZombieVerter's firmware. It sets `throtmax` to 0, the last limit applied to the torque request in both directions. Regen, brakes and steering still work.
+
+- While it is on, the ZombieVerter's flash holds `throtmax` = 0, so it starts locked even with the speedo unplugged. A phone that knows the PIN has the speedo set the real value, in memory only.
+- The speedo has power only while HV is on. If the ZombieVerter stays powered between drives it is still unlocked at the next start, so the speedo locks it again as soon as it runs. Until then, a second or two, the car could drive.
+- It locks only at power-up and only if the car is standing still. Losing the phone, or the speedo restarting, never locks it. Unlocking waits for neutral, park or a released pedal.
+- **Saving settings in the ZombieVerter's web interface while unlocked** stores the unlocked `throtmax`. The speedo still locks at the next start, but the car would then drive with the speedo unplugged. Use the app's Save, or turn the immobiliser off and on again.
+- **Lock** in the app locks a parked car at once. A phone connecting doesn't unlock it then: that takes **Unlock** in the app, or the next power-up, which is an ordinary start.
+- **On the screen:** a locked car shows "LOCKED" in place of the speed, in the look of each style, once the start-up sweep has finished. It is locked well before that. It goes when the car is unlocked, or moves.
+- **Way out without a phone or PIN:** set `throtmax` in the web interface. That lasts for the drive.
+- **Turn it off before going back to speedo firmware older than 1.0.6,** which can't unlock the car.
+- **Bench test:** with no ZombieVerter answering, the app offers to turn the immobiliser on anyway. The screen and phone then work as in the car, but nothing is locked. It turns itself off as soon as a ZombieVerter answers. Turn it off before going back to firmware older than 1.0.7.
+- It deters, no more: anyone who can reach the ZombieVerter's web interface or CAN can undo it.
+
+**The app's Status page** shows the ZombieVerter's mode, status and errors, asked for by SDO once a second while the page is open, and the light ECU's inputs and outputs from its frames `0x310` and `0x314`. Error numbers from 10 up depend on the ZombieVerter's version, because `PWMCONFIGERROR` was put in the middle of its list. Versions that have it also have the `uptime` value (2113), so the speedo looks for that.
+
+**BLE service** `a7250020-cdb1-4f0a-9045-3b413411711a`: request `a7250021-...` (write) and status `a7250022-...` (read, notify). The bytes are in `main/vehicle/vehicle.h`. `a7250023-...` (read) is for the Status page, see `live.h`. The PIN never leaves the phone. A key made from it is sent once, when the immobiliser is turned on, and after that the phone only proves it has the key. Turning it on needs a code from the speedo's screen.
+
+**Code,** all in `main/vehicle/`: `zombie.c` is the SDO client and its checks, `immobiliser.c` decides when to lock, `live.c` collects the Status page, and all three have desktop tests (`test_*.c`). `vehicle.c` carries out the phone's requests in a task of its own.
 
 ## Bench testing and code
 

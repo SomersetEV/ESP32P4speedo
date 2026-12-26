@@ -1,7 +1,7 @@
 #include "boot_screen.h"
 #include "ui.h"
 
-LV_IMG_DECLARE(logotransparent);
+LV_IMG_DECLARE(somerset_ev_logo);
 
 lv_obj_t *boot_screen = NULL;
 static lv_obj_t *boot_logo;
@@ -21,10 +21,8 @@ void boot_screen_create(void)
     lv_obj_set_style_bg_opa(boot_screen, LV_OPA_COVER, 0);
 
     boot_logo = lv_img_create(boot_screen);
-    lv_img_set_src(boot_logo, &logotransparent);
-    // Image is cropped to its non-black content; this offset keeps it on the
-    // same pixels as the original 1080x763 image did when centred.
-    lv_obj_align(boot_logo, LV_ALIGN_CENTER, -14, -52);
+    lv_img_set_src(boot_logo, &somerset_ev_logo);
+    lv_obj_center(boot_logo);
     lv_obj_set_style_opa(boot_logo, LV_OPA_0, 0);
 }
 
