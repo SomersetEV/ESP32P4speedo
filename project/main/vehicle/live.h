@@ -29,6 +29,8 @@
 #define LIVE_FLAG_OLD_ERRORS    0x04    // error numbers from before PWMCONFIGERROR took 10
 #define LIVE_FLAG_CHARGE_TEST   0x08    // only pretending to charge (charge_test.h)
 #define LIVE_FLAG_CAN_TEST      0x10    // this firmware can do that
+#define LIVE_FLAG_LIGHT_TEST    0x20    // only pretending that the side lights are on (light_test.h)
+#define LIVE_FLAG_CAN_LIGHTS    0x40    // this firmware can do that
 
 typedef struct {
     uint8_t  data[8];

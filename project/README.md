@@ -103,9 +103,11 @@ The phone app can set the odometer, change five ZombieVerter settings (`MotActiv
 
 **Bench test of charge mode:** started on the Status page when no ZombieVerter answers. The speedo then sends the charge port's frame `0x357` with PortState 3, a state of charge in `0x355` that climbs from 60%, and 20 A and 7.2 kW in the shunt's `0x521` and `0x526`. A real BMS or shunt is left to speak for itself. So the speedo and Temps go dark while SOC and Power stay lit, as in the car. It ends when the phone goes away, after ten minutes, or at once if a ZombieVerter answers or a real charge port is heard. While it runs, no update will start.
 
+**Bench test of the side lights:** a switch on the Status page, there when no light ECU is heard. The speedo then sends the light ECU's frame `0x310` with only IN1 on, and dims itself, so all four screens dim as in the car. It ends when the phone goes away, or at once if a real light ECU is heard. It can run together with the test of charge mode.
+
 **BLE service** `a7250020-cdb1-4f0a-9045-3b413411711a`: request `a7250021-...` (write) and status `a7250022-...` (read, notify). The bytes are in `main/vehicle/vehicle.h`. `a7250023-...` (read) is for the Status page, see `live.h`. The PIN never leaves the phone. A key made from it is sent once, when the immobiliser is turned on, and after that the phone only proves it has the key. Turning it on needs a code from the speedo's screen.
 
-**Code,** all in `main/vehicle/`: `zombie.c` is the SDO client and its checks, `immobiliser.c` decides when to lock, `live.c` collects the Status page, `charge_test.c` pretends to charge, and all four have desktop tests (`test_*.c`). `vehicle.c` carries out the phone's requests in a task of its own.
+**Code,** all in `main/vehicle/`: `zombie.c` is the SDO client and its checks, `immobiliser.c` decides when to lock, `live.c` collects the Status page, `charge_test.c` and `light_test.c` do the bench tests, and all five have desktop tests (`test_*.c`). `vehicle.c` carries out the phone's requests in a task of its own.
 
 ## Bench testing and code
 
